@@ -34,6 +34,11 @@ struct MacPaintApp: App {
                     .keyboardShortcut("s", modifiers: .command)
                 Button("Save As...") { appState.saveDocumentAs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+                Divider()
+                Button("Print...") { appState.printDocument() }
+                    .keyboardShortcut("p", modifiers: .command)
+                Button("Properties...") { appState.showPropertiesSheet = true }
+                    .keyboardShortcut("e", modifiers: .command)
             }
 
             CommandGroup(replacing: .undoRedo) {
@@ -90,6 +95,11 @@ struct MacPaintApp: App {
                 Button("100%") { appState.resetZoom() }
                     .keyboardShortcut("0", modifiers: .command)
                 Divider()
+                Toggle("Rulers", isOn: Binding(
+                    get: { appState.showRulers },
+                    set: { appState.showRulers = $0 }
+                ))
+                    .keyboardShortcut("r", modifiers: .command)
                 Toggle("Gridlines", isOn: Binding(
                     get: { appState.showGridlines },
                     set: { appState.showGridlines = $0 }

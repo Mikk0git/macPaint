@@ -28,6 +28,7 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
     private var cachedRevision: Int = -1
 
     // Drawing state
+    private let brushEngine = BrushEngine()
     private var isDrawing = false
     private var activeStrokeColor: RGBAColor = .black
     private var lastPixelPoint: (Int, Int)?
@@ -878,11 +879,18 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
 
         case .brush:
             appState.beginCanvasMutation()
+            brushEngine.beginStroke()
             isDrawing = true
             activeStrokeColor = isRightButton ? appState.color2 : appState.color1
             lastCGPoint = cgPt
-            let brushWidth = CGFloat(appState.strokeSize.rawValue) * 1.5
-            appState.canvas.drawSmoothBrushLine(from: cgPt, to: cgPt, size: brushWidth, color: activeStrokeColor)
+            brushEngine.drawSegment(
+                on: appState.canvas,
+                brush: appState.selectedBrush,
+                from: cgPt,
+                to: cgPt,
+                strokeSize: appState.strokeSize,
+                color: activeStrokeColor
+            )
             appState.notifyCanvasMutated()
             refreshBitmapAndRedraw()
 
@@ -1140,8 +1148,14 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
 
         case .brush:
             let start = lastCGPoint ?? cgPt
-            let brushWidth = CGFloat(appState.strokeSize.rawValue) * 1.5
-            appState.canvas.drawSmoothBrushLine(from: start, to: cgPt, size: brushWidth, color: activeStrokeColor)
+            brushEngine.drawSegment(
+                on: appState.canvas,
+                brush: appState.selectedBrush,
+                from: start,
+                to: cgPt,
+                strokeSize: appState.strokeSize,
+                color: activeStrokeColor
+            )
             lastCGPoint = cgPt
             appState.notifyCanvasMutated()
             refreshBitmapAndRedraw()

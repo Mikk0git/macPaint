@@ -28,6 +28,9 @@ struct RibbonView: View {
                     Button("GIF picture") { appState.saveDocumentAs(format: .gif) }
                     Button("TIFF picture") { appState.saveDocumentAs(format: .tiff) }
                 }
+                Divider()
+                Button("Print...") { appState.printDocument() }
+                Button("Properties...") { appState.showPropertiesSheet = true }
             } label: {
                 Text("File")
                     .font(.system(size: 11.5, weight: .regular))
@@ -318,22 +321,45 @@ struct RibbonView: View {
             .padding(.top, 4)
         }
 
-        // Brushes section
+        // Brushes section (all 9 Windows 10 Paint brushes)
         RibbonSection(title: "Brushes") {
-            RibbonSelectableButton(
-                isSelected: appState.selectedTool == .brush,
-                helpText: "Brushes"
-            ) {
-                appState.selectedTool = .brush
-            } content: {
-                VStack(spacing: 4) {
-                    Image(systemName: "paintbrush.pointed.fill")
-                        .font(.system(size: 22))
+            VStack(spacing: 0) {
+                RibbonSelectableButton(
+                    isSelected: appState.selectedTool == .brush,
+                    helpText: appState.selectedBrush.rawValue
+                ) {
+                    appState.selectedTool = .brush
+                } content: {
+                    Image(systemName: brushSymbol(for: appState.selectedBrush))
+                        .font(.system(size: 20))
                         .foregroundColor(Color(red: 45/255, green: 95/255, blue: 155/255))
-                    Text("Brushes")
-                        .font(.system(size: 10.5))
+                        .frame(width: 52, height: 40)
                 }
-                .frame(width: 52, height: 64)
+
+                Menu {
+                    ForEach(BrushType.allCases, id: \.self) { brush in
+                        Button {
+                            appState.selectedBrush = brush
+                            appState.selectedTool = .brush
+                        } label: {
+                            Label(
+                                brush.rawValue,
+                                systemImage: appState.selectedBrush == brush ? "checkmark" : brushSymbol(for: brush)
+                            )
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("Brushes")
+                            .font(.system(size: 10))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7))
+                    }
+                    .frame(width: 52, height: 22)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
             }
             .padding(.top, 2)
         }
@@ -756,8 +782,7 @@ struct RibbonView: View {
                 Toggle("Rulers", isOn: $appState.showRulers)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11))
-                    .disabled(true)
-                    .help("Coming in Phase 5")
+                    .help("Show horizontal and vertical pixel rulers")
                 Toggle("Gridlines", isOn: $appState.showGridlines)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11))
@@ -768,6 +793,27 @@ struct RibbonView: View {
             }
             .padding(.top, 2)
             .padding(.horizontal, 4)
+        }
+
+        RibbonSection(title: "Display") {
+            viewLargeButton(symbol: "arrow.up.left.and.arrow.down.right", title: "Full\nscreen") {
+                appState.toggleFullScreen()
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func brushSymbol(for brush: BrushType) -> String {
+        switch brush {
+        case .brush: return "paintbrush.pointed.fill"
+        case .calligraphy1: return "pencil.tip"
+        case .calligraphy2: return "pencil.line"
+        case .airbrush: return "aqi.medium"
+        case .oil: return "paintbrush.fill"
+        case .crayon: return "highlighter"
+        case .marker: return "pencil.and.outline"
+        case .naturalPencil: return "pencil"
+        case .watercolor: return "drop.halffull"
         }
     }
 

@@ -60,6 +60,7 @@ final class AppState {
     var transparentSelection: Bool = false
     var floatingSelection: FloatingSelection? = nil
     var showResizeSkewSheet: Bool = false
+    var showPropertiesSheet: Bool = false
 
     // Colors
     var activeColorSlot: ActiveColorSlot = .color1
@@ -745,5 +746,21 @@ final class AppState {
             currentFileURL = url
             hasUnsavedChanges = false
         }
+    }
+
+    func printDocument() {
+        commitSelection()
+        commitShape()
+        commitTextBox()
+        guard let cgImage = canvas.makeCGImage() else { return }
+        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: canvas.width, height: canvas.height))
+        let imageView = NSImageView(frame: NSRect(x: 0, y: 0, width: canvas.width, height: canvas.height))
+        imageView.image = nsImage
+        let op = NSPrintOperation(view: imageView)
+        op.run()
+    }
+
+    func toggleFullScreen() {
+        NSApplication.shared.keyWindow?.toggleFullScreen(nil)
     }
 }
