@@ -1,10 +1,23 @@
 import SwiftUI
 import AppKit
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: AppState?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let state = appState else { return .terminateNow }
+        return state.confirmDiscardUnsavedChanges() ? .terminateNow : .terminateCancel
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let first = urls.first else { return }
+        appState?.openDocument(url: first)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -17,12 +30,20 @@ struct MacPaintApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private let appState = AppState()
 
+    init() {
+        // Connect delegate to shared AppState for unsaved-changes quit prompt & Finder file open
+        // (Wired on appear as well since AppDelegate is initialized by SwiftUI.)
+    }
+
     var body: some Scene {
         WindowGroup {
             MainWindowView(appState: appState)
-                .frame(minWidth: 860, minHeight: 560)
+                .frame(minWidth: 920, minHeight: 580)
+                .onAppear {
+                    appDelegate.appState = appState
+                }
         }
-        .defaultSize(width: 1220, height: 800)
+        .defaultSize(width: 1260, height: 820)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New") { appState.newDocument() }
@@ -85,6 +106,11 @@ struct MacPaintApp: App {
                 Divider()
                 Button("Invert Colors") { appState.invertColors() }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
+                Divider()
+                Button("Increase Tool Size") { appState.increaseToolSize() }
+                    .keyboardShortcut("]", modifiers: .command)
+                Button("Decrease Tool Size") { appState.decreaseToolSize() }
+                    .keyboardShortcut("[", modifiers: .command)
             }
 
             CommandMenu("View") {
@@ -109,6 +135,11 @@ struct MacPaintApp: App {
                     get: { appState.showStatusBar },
                     set: { appState.showStatusBar = $0 }
                 ))
+                Toggle("Thumbnail", isOn: Binding(
+                    get: { appState.showThumbnail },
+                    set: { appState.showThumbnail = $0 }
+                ))
+                    .disabled(appState.zoom <= 1.0)
             }
         }
     }

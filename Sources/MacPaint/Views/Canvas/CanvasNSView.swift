@@ -66,8 +66,15 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
     private var shapeResizeOriginMouse: CGPoint = .zero
     private var shapeResizeOriginRect: CGRect = .zero
 
-    // Live Text tool editor
+    // Live Text tool editor & manipulation
     private var textEditorView: NSTextView?
+    private var isMovingTextBox = false
+    private var textBoxMoveOriginMouse: CGPoint = .zero
+    private var textBoxMoveOriginRect: CGRect = .zero
+    private var activeTextBoxHandle: SelectionHandle?
+    private var textBoxResizeOriginMouse: CGPoint = .zero
+    private var textBoxResizeOriginRect: CGRect = .zero
+    private var pinchAccumulatedDelta: CGFloat = 0
 
     // Previous tool for Color Picker auto-return (Win10 Paint behavior)
     private var toolBeforePicker: ToolType = .pencil
@@ -76,6 +83,7 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
         self.appState = appState
         super.init(frame: .zero)
         wantsLayer = true
+        registerForDraggedTypes([.fileURL])
         updateDocumentFrame()
     }
 
@@ -206,6 +214,109 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
         }
         let options: NSTrackingArea.Options = [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         addTrackingArea(NSTrackingArea(rect: bounds, options: options, owner: self, userInfo: nil))
+    }
+
+    // MARK: - Drag & Drop Image Files
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        return imageURLFromDragging(sender) != nil ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let url = imageURLFromDragging(sender) else { return false }
+        appState.openDocument(url: url)
+        return true
+    }
+
+    private func imageURLFromDragging(_ sender: NSDraggingInfo) -> URL? {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              let first = urls.first else { return nil }
+        let ext = first.pathExtension.lowercased()
+        let allowed: Set<String> = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"]
+        return allowed.contains(ext) ? first : nil
+    }
+
+    // MARK: - Trackpad Pinch-to-Zoom
+
+    override func magnify(with event: NSEvent) {
+        pinchAccumulatedDelta += event.magnification
+        if pinchAccumulatedDelta > 0.18 {
+            appState.zoomIn()
+            pinchAccumulatedDelta = 0
+        } else if pinchAccumulatedDelta < -0.18 {
+            appState.zoomOut()
+            pinchAccumulatedDelta = 0
+        }
+    }
+
+    // MARK: - Context Menu on Active Selection
+
+    private func showSelectionContextMenu(with event: NSEvent) {
+        let menu = NSMenu(title: "Selection")
+        menu.addItem(makeMenuItem("Cut", action: #selector(ctxCut)))
+        menu.addItem(makeMenuItem("Copy", action: #selector(ctxCopy)))
+        menu.addItem(makeMenuItem("Paste", action: #selector(ctxPaste)))
+        menu.addItem(.separator())
+        menu.addItem(makeMenuItem("Crop", action: #selector(ctxCrop)))
+        menu.addItem(makeMenuItem("Select all", action: #selector(ctxSelectAll)))
+        menu.addItem(makeMenuItem("Invert selection", action: #selector(ctxInvertSelection)))
+        menu.addItem(makeMenuItem("Delete", action: #selector(ctxDelete)))
+        menu.addItem(.separator())
+
+        let rotateItem = NSMenuItem(title: "Rotate", action: nil, keyEquivalent: "")
+        let rotateMenu = NSMenu(title: "Rotate")
+        rotateMenu.addItem(makeMenuItem("Rotate right 90°", action: #selector(ctxRotateRight)))
+        rotateMenu.addItem(makeMenuItem("Rotate left 90°", action: #selector(ctxRotateLeft)))
+        rotateMenu.addItem(makeMenuItem("Rotate 180°", action: #selector(ctxRotate180)))
+        rotateMenu.addItem(.separator())
+        rotateMenu.addItem(makeMenuItem("Flip vertical", action: #selector(ctxFlipV)))
+        rotateMenu.addItem(makeMenuItem("Flip horizontal", action: #selector(ctxFlipH)))
+        rotateItem.submenu = rotateMenu
+        menu.addItem(rotateItem)
+
+        menu.addItem(makeMenuItem("Resize...", action: #selector(ctxResize)))
+        menu.addItem(makeMenuItem("Invert color", action: #selector(ctxInvertColor)))
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    private func makeMenuItem(_ title: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func ctxCut() { appState.cutSelection(); syncWithState() }
+    @objc private func ctxCopy() { appState.copySelection() }
+    @objc private func ctxPaste() { appState.pasteFromClipboard(); syncWithState() }
+    @objc private func ctxCrop() { appState.cropToSelection(); syncWithState() }
+    @objc private func ctxSelectAll() { appState.selectAll(); syncWithState() }
+    @objc private func ctxInvertSelection() { appState.invertSelection(); syncWithState() }
+    @objc private func ctxDelete() { appState.deleteSelection(); syncWithState() }
+    @objc private func ctxRotateRight() { appState.applyRotate(.rotateRight90); syncWithState() }
+    @objc private func ctxRotateLeft() { appState.applyRotate(.rotateLeft90); syncWithState() }
+    @objc private func ctxRotate180() { appState.applyRotate(.rotate180); syncWithState() }
+    @objc private func ctxFlipV() { appState.applyRotate(.flipVertical); syncWithState() }
+    @objc private func ctxFlipH() { appState.applyRotate(.flipHorizontal); syncWithState() }
+    @objc private func ctxResize() { appState.showResizeSkewSheet = true }
+    @objc private func ctxInvertColor() { appState.invertColors(); syncWithState() }
+
+    private func hitTestTextBoxHandle(at point: CGPoint) -> SelectionHandle? {
+        guard let box = appState.activeTextBox else { return nil }
+        let disp = displayRect(forCanvasRect: box.rect)
+        for (handle, hRect) in selectionHandleRects(for: disp) {
+            if hRect.insetBy(dx: -5, dy: -5).contains(point) {
+                return handle
+            }
+        }
+        return nil
+    }
+
+    private func isOnTextBoxBorder(_ point: CGPoint) -> Bool {
+        guard let box = appState.activeTextBox else { return false }
+        let disp = displayRect(forCanvasRect: box.rect)
+        let outer = disp.insetBy(dx: -5, dy: -5)
+        let inner = disp.insetBy(dx: 5, dy: 5)
+        return outer.contains(point) && !inner.contains(point)
     }
 
     // MARK: - Coordinate Conversion
@@ -375,9 +486,9 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             }
         }
 
-        // Active text box dashed frame
+        // Active text box dashed frame & 8 resize handles
         if let box = appState.activeTextBox {
-            drawDashedBox(displayRect(forCanvasRect: box.rect), in: ctx)
+            drawSelectionOverlay(for: box.rect, in: ctx)
         }
 
         // Live marquee when dragging a new rectangular selection
@@ -704,8 +815,21 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
         let viewPt = convert(event.locationInWindow, from: nil)
         let cgPt = canvasCGPoint(for: viewPt)
 
-        // 0. Active Text Box: clicking outside commits it
+        // 0. Active Text Box: check 8 resize handles, border move, or clicking outside to commit
         if let box = appState.activeTextBox {
+            if !isRightButton, let tHandle = hitTestTextBoxHandle(at: viewPt) {
+                activeTextBoxHandle = tHandle
+                textBoxResizeOriginMouse = cgPt
+                textBoxResizeOriginRect = box.rect
+                return
+            }
+            if !isRightButton && isOnTextBoxBorder(viewPt) {
+                isMovingTextBox = true
+                textBoxMoveOriginMouse = cgPt
+                textBoxMoveOriginRect = box.rect
+                NSCursor.closedHand.set()
+                return
+            }
             if !displayRect(forCanvasRect: box.rect).contains(viewPt) {
                 appState.commitTextBox()
                 syncWithState()
@@ -780,28 +904,34 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             refreshBitmapAndRedraw()
         }
 
-        // 1. Active selection handle or move hit test (left button)
-        if !isRightButton, let sel = appState.floatingSelection {
-            if let selHandle = hitTestSelectionHandle(at: viewPt) {
-                appState.ensureSelectionLifted()
-                activeSelectionHandle = selHandle
-                selectionResizeOriginMouse = cgPt
-                selectionResizeOriginRect = appState.floatingSelection?.rect ?? sel.rect
-                needsDisplay = true
+        // 1. Active selection: right-click shows Win10 Paint context menu; left-click handles resize/move/commit
+        if let sel = appState.floatingSelection {
+            if isRightButton && displayRect(forCanvasRect: sel.rect).contains(viewPt) {
+                showSelectionContextMenu(with: event)
                 return
             }
-            if displayRect(forCanvasRect: sel.rect).contains(viewPt) {
-                appState.ensureSelectionLifted()
-                isDraggingSelection = true
-                selectionDragOriginMouse = cgPt
-                selectionDragOriginRect = appState.floatingSelection?.rect ?? sel.rect
-                NSCursor.closedHand.set()
-                needsDisplay = true
-                return
+            if !isRightButton {
+                if let selHandle = hitTestSelectionHandle(at: viewPt) {
+                    appState.ensureSelectionLifted()
+                    activeSelectionHandle = selHandle
+                    selectionResizeOriginMouse = cgPt
+                    selectionResizeOriginRect = appState.floatingSelection?.rect ?? sel.rect
+                    needsDisplay = true
+                    return
+                }
+                if displayRect(forCanvasRect: sel.rect).contains(viewPt) {
+                    appState.ensureSelectionLifted()
+                    isDraggingSelection = true
+                    selectionDragOriginMouse = cgPt
+                    selectionDragOriginRect = appState.floatingSelection?.rect ?? sel.rect
+                    NSCursor.closedHand.set()
+                    needsDisplay = true
+                    return
+                }
+                // Clicked outside floating selection -> commit it!
+                appState.commitSelection()
+                refreshBitmapAndRedraw()
             }
-            // Clicked outside floating selection -> commit it!
-            appState.commitSelection()
-            refreshBitmapAndRedraw()
         }
 
         // 2. Canvas resize handles (left button only)
@@ -927,6 +1057,56 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
     private func handlePointerDragged(with event: NSEvent) {
         let viewPt = convert(event.locationInWindow, from: nil)
         let cgPt = canvasCGPoint(for: viewPt)
+
+        // Text box handle resize
+        if let tHandle = activeTextBoxHandle, var box = appState.activeTextBox {
+            let dx = round(cgPt.x - textBoxResizeOriginMouse.x)
+            let dy = round(cgPt.y - textBoxResizeOriginMouse.y)
+            var r = textBoxResizeOriginRect
+            switch tHandle {
+            case .topLeft:
+                let newMinX = min(r.maxX - 30, r.minX + dx)
+                let newMinY = min(r.maxY - 20, r.minY + dy)
+                r = CGRect(x: newMinX, y: newMinY, width: r.maxX - newMinX, height: r.maxY - newMinY)
+            case .top:
+                let newMinY = min(r.maxY - 20, r.minY + dy)
+                r = CGRect(x: r.minX, y: newMinY, width: r.width, height: r.maxY - newMinY)
+            case .topRight:
+                let newMaxX = max(r.minX + 30, r.maxX + dx)
+                let newMinY = min(r.maxY - 20, r.minY + dy)
+                r = CGRect(x: r.minX, y: newMinY, width: newMaxX - r.minX, height: r.maxY - newMinY)
+            case .left:
+                let newMinX = min(r.maxX - 30, r.minX + dx)
+                r = CGRect(x: newMinX, y: r.minY, width: r.maxX - newMinX, height: r.height)
+            case .right:
+                r.size.width = max(30, r.width + dx)
+            case .bottomLeft:
+                let newMinX = min(r.maxX - 30, r.minX + dx)
+                let newMaxY = max(r.minY + 20, r.maxY + dy)
+                r = CGRect(x: newMinX, y: r.minY, width: r.maxX - newMinX, height: newMaxY - r.minY)
+            case .bottom:
+                r.size.height = max(20, r.height + dy)
+            case .bottomRight:
+                r.size.width = max(30, r.width + dx)
+                r.size.height = max(20, r.height + dy)
+            }
+            box.rect = r
+            appState.activeTextBox = box
+            syncTextEditor()
+            needsDisplay = true
+            return
+        }
+
+        // Text box move
+        if isMovingTextBox, var box = appState.activeTextBox {
+            let dx = round(cgPt.x - textBoxMoveOriginMouse.x)
+            let dy = round(cgPt.y - textBoxMoveOriginMouse.y)
+            box.rect.origin = CGPoint(x: textBoxMoveOriginRect.origin.x + dx, y: textBoxMoveOriginRect.origin.y + dy)
+            appState.activeTextBox = box
+            syncTextEditor()
+            needsDisplay = true
+            return
+        }
 
         // Active shape handle resize
         if let sHandle = activeShapeHandle, var shape = appState.activeShape {
@@ -1166,6 +1346,19 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
     }
 
     private func handlePointerUp() {
+        if activeTextBoxHandle != nil {
+            activeTextBoxHandle = nil
+            needsDisplay = true
+            return
+        }
+
+        if isMovingTextBox {
+            isMovingTextBox = false
+            NSCursor.arrow.set()
+            needsDisplay = true
+            return
+        }
+
         if activeShapeHandle != nil {
             activeShapeHandle = nil
             needsDisplay = true

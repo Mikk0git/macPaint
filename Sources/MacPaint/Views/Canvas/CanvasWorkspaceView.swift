@@ -1,9 +1,14 @@
 import SwiftUI
 import AppKit
 
-/// Hosts `CanvasDocumentNSView` inside an AppKit `NSScrollView` for crisp native scrolling.
+/// Hosts `CanvasDocumentNSView` inside an AppKit `NSScrollView` for crisp native scrolling
+/// and reports live scroll offsets to `AppState` so Rulers stay synchronized 1:1 with the canvas.
 struct CanvasWorkspaceView: NSViewRepresentable {
     var appState: AppState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(appState: appState)
+    }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -16,6 +21,14 @@ struct CanvasWorkspaceView: NSViewRepresentable {
 
         let docView = CanvasDocumentNSView(appState: appState)
         scrollView.documentView = docView
+
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coordinator.boundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
         return scrollView
     }
 
@@ -44,6 +57,23 @@ struct CanvasWorkspaceView: NSViewRepresentable {
 
         if let docView = scrollView.documentView as? CanvasDocumentNSView {
             docView.syncWithState()
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        let appState: AppState
+
+        init(appState: AppState) {
+            self.appState = appState
+        }
+
+        @objc func boundsDidChange(_ notification: Notification) {
+            guard let clipView = notification.object as? NSClipView else { return }
+            let origin = clipView.bounds.origin
+            if appState.scrollOffset != origin {
+                appState.scrollOffset = origin
+            }
         }
     }
 }

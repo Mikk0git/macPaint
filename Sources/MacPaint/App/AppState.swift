@@ -78,6 +78,13 @@ final class AppState {
     var showRulers: Bool = false
     var showGridlines: Bool = false
     var showStatusBar: Bool = true
+    var showThumbnail: Bool = false
+    var isBlackAndWhite: Bool = false
+    var scrollOffset: CGPoint = .zero
+
+    // Recent files
+    var recentFileURLs: [URL] = []
+    private let recentFilesKey = "MacPaint.RecentFiles"
 
     // Live status bar info
     var cursorPosition: (x: Int, y: Int)? = nil
@@ -93,6 +100,7 @@ final class AppState {
         self.canvas = BitmapCanvas(width: width, height: height, fillColor: .white)
         self.canvasWidth = width
         self.canvasHeight = height
+        loadRecentFiles()
     }
 
     var windowTitle: String {
@@ -184,6 +192,43 @@ final class AppState {
 
     func resetZoom() {
         zoom = 1.0
+    }
+
+    func increaseToolSize() {
+        let all = StrokeSize.allCases
+        if let idx = all.firstIndex(of: strokeSize), idx + 1 < all.count {
+            strokeSize = all[idx + 1]
+        }
+    }
+
+    func decreaseToolSize() {
+        let all = StrokeSize.allCases
+        if let idx = all.firstIndex(of: strokeSize), idx > 0 {
+            strokeSize = all[idx - 1]
+        }
+    }
+
+    func convertToBlackAndWhite() {
+        commitSelection()
+        commitShape()
+        commitTextBox()
+        beginCanvasMutation()
+        let w = canvas.width
+        let h = canvas.height
+        var pixels = canvas.pixels
+        let count = w * h
+        for i in 0..<count {
+            let idx = i * 4
+            let lum = 0.299 * Double(pixels[idx]) + 0.587 * Double(pixels[idx + 1]) + 0.114 * Double(pixels[idx + 2])
+            let v: UInt8 = lum >= 128.0 ? 255 : 0
+            pixels[idx] = v
+            pixels[idx + 1] = v
+            pixels[idx + 2] = v
+            pixels[idx + 3] = 255
+        }
+        canvas.replaceContents(width: w, height: h, pixels: pixels)
+        isBlackAndWhite = true
+        notifyCanvasMutated()
     }
 
     func resizeCanvas(width: Int, height: Int) {
@@ -682,16 +727,62 @@ final class AppState {
         }
     }
 
-    // MARK: - File Operations
+    // MARK: - File Operations & Unsaved Changes Prompt
+
+    /// Returns true if it is safe to proceed (either no unsaved changes, saved, or user chose Don't Save).
+    @discardableResult
+    func confirmDiscardUnsavedChanges() -> Bool {
+        commitSelection()
+        commitShape()
+        commitTextBox()
+        guard hasUnsavedChanges else { return true }
+
+        let alert = NSAlert()
+        let docName = currentFileURL?.lastPathComponent ?? "Untitled"
+        alert.messageText = "Do you want to save changes to \(docName)?"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Don't Save")
+        alert.addButton(withTitle: "Cancel")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            saveDocument()
+            return !hasUnsavedChanges
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func loadRecentFiles() {
+        let paths = UserDefaults.standard.stringArray(forKey: recentFilesKey) ?? []
+        recentFileURLs = paths.map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    private func recordRecentFile(_ url: URL) {
+        recentFileURLs.removeAll { $0 == url }
+        recentFileURLs.insert(url, at: 0)
+        if recentFileURLs.count > 10 {
+            recentFileURLs = Array(recentFileURLs.prefix(10))
+        }
+        UserDefaults.standard.set(recentFileURLs.map { $0.path }, forKey: recentFilesKey)
+    }
 
     func newDocument() {
+        guard confirmDiscardUnsavedChanges() else { return }
         floatingSelection = nil
+        activeShape = nil
+        activeTextBox = nil
         activeDragSize = nil
         history.clear()
         canvas.resizeCanvas(newWidth: 1152, newHeight: 648, fillColor: .white)
         canvas.fill(color: .white)
         currentFileURL = nil
         hasUnsavedChanges = false
+        isBlackAndWhite = false
         canvasWidth = canvas.width
         canvasHeight = canvas.height
         canvasRevision &+= 1
@@ -699,22 +790,34 @@ final class AppState {
     }
 
     func openDocument() {
-        commitSelection()
+        guard confirmDiscardUnsavedChanges() else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .bmp, .gif, .tiff]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.title = "Open"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        openDocument(url: url, skipPrompt: true)
+    }
 
+    func openDocument(url: URL, skipPrompt: Bool = false) {
+        if !skipPrompt {
+            guard confirmDiscardUnsavedChanges() else { return }
+        }
         if canvas.load(from: url) {
+            floatingSelection = nil
+            activeShape = nil
+            activeTextBox = nil
+            activeDragSize = nil
             history.clear()
             currentFileURL = url
             hasUnsavedChanges = false
+            isBlackAndWhite = false
             canvasWidth = canvas.width
             canvasHeight = canvas.height
             canvasRevision &+= 1
             syncHistoryFlags()
+            recordRecentFile(url)
         }
     }
 
@@ -725,6 +828,7 @@ final class AppState {
         if let url = currentFileURL {
             if canvas.save(to: url) {
                 hasUnsavedChanges = false
+                recordRecentFile(url)
             }
         } else {
             saveDocumentAs()
@@ -745,6 +849,7 @@ final class AppState {
         if canvas.save(to: url, format: format) {
             currentFileURL = url
             hasUnsavedChanges = false
+            recordRecentFile(url)
         }
     }
 

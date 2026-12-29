@@ -11,11 +11,13 @@ final class PropertiesModel: ObservableObject {
     @Published var units: ImageUnits = .pixels
     @Published var widthText: String
     @Published var heightText: String
+    @Published var blackAndWhite: Bool
     let dpi: Double = 96.0
 
-    init(width: Int, height: Int) {
+    init(width: Int, height: Int, blackAndWhite: Bool) {
         self.widthText = "\(width)"
         self.heightText = "\(height)"
+        self.blackAndWhite = blackAndWhite
     }
 
     func switchUnits(to newUnits: ImageUnits) {
@@ -61,7 +63,11 @@ struct PropertiesSheet: View {
 
     init(appState: AppState) {
         self.appState = appState
-        _model = StateObject(wrappedValue: PropertiesModel(width: appState.canvasWidth, height: appState.canvasHeight))
+        _model = StateObject(wrappedValue: PropertiesModel(
+            width: appState.canvasWidth,
+            height: appState.canvasHeight,
+            blackAndWhite: appState.isBlackAndWhite
+        ))
     }
 
     var body: some View {
@@ -95,6 +101,18 @@ struct PropertiesSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            GroupBox(label: Text("Colors").font(.system(size: 11.5, weight: .medium))) {
+                Picker("", selection: $model.blackAndWhite) {
+                    Text("Color").tag(false)
+                    Text("Black and white").tag(true)
+                }
+                .pickerStyle(.radioGroup)
+                .horizontalRadioGroupLayout()
+                .labelsHidden()
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             HStack(spacing: 12) {
                 Text("Width:")
                     .font(.system(size: 11.5))
@@ -119,6 +137,11 @@ struct PropertiesSheet: View {
                 Button("OK") {
                     let (w, h) = model.pixelDimensions()
                     appState.resizeCanvas(width: w, height: h)
+                    if model.blackAndWhite && !appState.isBlackAndWhite {
+                        appState.convertToBlackAndWhite()
+                    } else if !model.blackAndWhite {
+                        appState.isBlackAndWhite = false
+                    }
                     appState.showPropertiesSheet = false
                 }
                 .keyboardShortcut(.defaultAction)

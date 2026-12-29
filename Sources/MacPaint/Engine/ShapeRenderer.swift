@@ -267,27 +267,103 @@ enum ShapeRenderer {
 
         // Fill (for closed shapes)
         if !activeShape.type.isOpenStrokeOnly && fillStyle != .none {
-            let fillAlpha: CGFloat = alphaForStyle(fillStyle)
+            ctx.saveGState()
             ctx.addPath(cgPath)
-            ctx.setFillColor(effectiveFill.nsColor.withAlphaComponent(fillAlpha).cgColor)
-            ctx.fillPath()
+            ctx.clip()
+            drawTexturedMedium(style: fillStyle, color: effectiveFill, bounds: cgPath.boundingBox, in: ctx)
+            ctx.restoreGState()
         }
 
         // Outline
         if outlineStyle != .none {
-            let strokeAlpha: CGFloat = alphaForStyle(outlineStyle)
-            ctx.addPath(cgPath)
-            ctx.setStrokeColor(effectiveOutline.nsColor.withAlphaComponent(strokeAlpha).cgColor)
-            ctx.setLineWidth(max(1, lineWidth))
-            ctx.setLineJoin(.miter)
-            ctx.setLineCap(.round)
-            if outlineStyle == .crayon || outlineStyle == .naturalPencil {
-                ctx.setLineDash(phase: 0, lengths: [max(1, lineWidth * 0.8), 0.7])
+            let strokeWidth = max(1, lineWidth)
+            if outlineStyle == .solid || outlineStyle == .marker || outlineStyle == .watercolor {
+                let strokeAlpha: CGFloat = alphaForStyle(outlineStyle)
+                ctx.addPath(cgPath)
+                ctx.setStrokeColor(effectiveOutline.nsColor.withAlphaComponent(strokeAlpha).cgColor)
+                ctx.setLineWidth(strokeWidth)
+                ctx.setLineJoin(.miter)
+                ctx.setLineCap(.round)
+                ctx.strokePath()
+            } else {
+                // Textured outline via stroked path clipping
+                let stroked = cgPath.copy(
+                    strokingWithWidth: strokeWidth,
+                    lineCap: .round,
+                    lineJoin: .miter,
+                    miterLimit: 4
+                )
+                ctx.saveGState()
+                ctx.addPath(stroked)
+                ctx.clip()
+                drawTexturedMedium(style: outlineStyle, color: effectiveOutline, bounds: stroked.boundingBox, in: ctx)
+                ctx.restoreGState()
             }
-            ctx.strokePath()
         }
 
         ctx.restoreGState()
+    }
+
+    /// Renders procedural medium textures (Crayon, Oil, Natural Pencil, Watercolor, Marker, Solid) inside the clipped region.
+    private static func drawTexturedMedium(style: ShapeMediumStyle, color: RGBAColor, bounds: CGRect, in ctx: CGContext) {
+        guard !bounds.isEmpty else { return }
+        switch style {
+        case .none:
+            return
+        case .solid:
+            ctx.setFillColor(color.cgColor)
+            ctx.fill(bounds)
+        case .marker:
+            ctx.setFillColor(color.nsColor.withAlphaComponent(0.62).cgColor)
+            ctx.fill(bounds)
+        case .watercolor:
+            ctx.setFillColor(color.nsColor.withAlphaComponent(0.38).cgColor)
+            ctx.fill(bounds)
+            // Soft mottled watercolor bands
+            ctx.setFillColor(color.nsColor.withAlphaComponent(0.14).cgColor)
+            let step: CGFloat = 10
+            var y = floor(bounds.minY)
+            while y < bounds.maxY {
+                let h = step * 0.6
+                ctx.fill(CGRect(x: bounds.minX, y: y, width: bounds.width, height: h))
+                y += step * 1.4
+            }
+        case .oil:
+            ctx.setFillColor(color.nsColor.withAlphaComponent(0.84).cgColor)
+            ctx.fill(bounds)
+            // Diagonal bristle streaks
+            ctx.setStrokeColor(color.nsColor.withAlphaComponent(0.35).cgColor)
+            ctx.setLineWidth(1.5)
+            var x = bounds.minX - bounds.height
+            while x < bounds.maxX + bounds.height {
+                ctx.move(to: CGPoint(x: x, y: bounds.minY))
+                ctx.addLine(to: CGPoint(x: x + bounds.height * 0.35, y: bounds.maxY))
+                x += 4
+            }
+            ctx.strokePath()
+        case .crayon, .naturalPencil:
+            let density = (style == .crayon) ? 175 : 135
+            let alpha: CGFloat = (style == .crayon) ? 0.88 : 0.65
+            let step: CGFloat = (style == .crayon) ? 2.0 : 1.5
+            ctx.setFillColor(color.nsColor.withAlphaComponent(alpha).cgColor)
+            let minX = Int(floor(bounds.minX))
+            let maxX = Int(ceil(bounds.maxX))
+            let minY = Int(floor(bounds.minY))
+            let maxY = Int(ceil(bounds.maxY))
+            let stride = max(1, Int(step))
+            var y = minY
+            while y <= maxY {
+                var x = minX
+                while x <= maxX {
+                    let hash = ((x &* 73856093) ^ (y &* 19349663)) & 0xFF
+                    if hash < density {
+                        ctx.fill(CGRect(x: CGFloat(x), y: CGFloat(y), width: step, height: step))
+                    }
+                    x += stride
+                }
+                y += stride
+            }
+        }
     }
 
     private static func alphaForStyle(_ style: ShapeMediumStyle) -> CGFloat {

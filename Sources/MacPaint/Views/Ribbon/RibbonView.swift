@@ -31,6 +31,16 @@ struct RibbonView: View {
                 Divider()
                 Button("Print...") { appState.printDocument() }
                 Button("Properties...") { appState.showPropertiesSheet = true }
+                if !appState.recentFileURLs.isEmpty {
+                    Divider()
+                    Menu("Recent pictures") {
+                        ForEach(appState.recentFileURLs, id: \.self) { url in
+                            Button(url.lastPathComponent) {
+                                appState.openDocument(url: url)
+                            }
+                        }
+                    }
+                }
             } label: {
                 Text("File")
                     .font(.system(size: 11.5, weight: .regular))
@@ -304,18 +314,18 @@ struct RibbonView: View {
             .padding(.top, 2)
         }
 
-        // 3. Tools section (2 rows x 3 cols)
+        // 3. Tools section (2 rows x 3 cols with colorful Win10 vector icons)
         RibbonSection(title: "Tools") {
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    toolButton(.pencil, symbol: "pencil", tooltip: "Pencil")
-                    toolButton(.fill, symbol: "drop.fill", tooltip: "Fill with color")
-                    toolButton(.text, symbol: "character", tooltip: "Text")
+                    customToolButton(.pencil, tooltip: "Pencil") { Win10Icons.PencilIcon() }
+                    customToolButton(.fill, tooltip: "Fill with color") { Win10Icons.BucketIcon() }
+                    customToolButton(.text, tooltip: "Text") { Win10Icons.TextIcon() }
                 }
                 HStack(spacing: 4) {
-                    toolButton(.eraser, symbol: "eraser.fill", tooltip: "Eraser")
-                    toolButton(.colorPicker, symbol: "eyedropper", tooltip: "Color picker")
-                    toolButton(.magnifier, symbol: "magnifyingglass", tooltip: "Magnifier")
+                    customToolButton(.eraser, tooltip: "Eraser") { Win10Icons.EraserIcon() }
+                    customToolButton(.colorPicker, tooltip: "Color picker") { Win10Icons.EyedropperIcon() }
+                    customToolButton(.magnifier, tooltip: "Magnifier") { Win10Icons.MagnifierIcon() }
                 }
             }
             .padding(.top, 4)
@@ -521,10 +531,8 @@ struct RibbonView: View {
                 }
                 .padding(.horizontal, 2)
 
-                // Edit colors button
+                // Edit colors button (opens classic Windows 10 Edit Colors dialog)
                 Button {
-                    let current = appState.activeColorSlot == .color1 ? appState.color1 : appState.color2
-                    appState.editingColor = current.swiftUIColor
                     appState.showColorEditor = true
                 } label: {
                     VStack(spacing: 3) {
@@ -547,24 +555,6 @@ struct RibbonView: View {
                     .frame(width: 44, height: 64)
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: $appState.showColorEditor, arrowEdge: .bottom) {
-                    VStack(spacing: 12) {
-                        Text("Edit Colors")
-                            .font(.headline)
-                        ColorPicker("Pick a custom color:", selection: $appState.editingColor, supportsOpacity: false)
-                        HStack {
-                            Button("Cancel") { appState.showColorEditor = false }
-                            Button("Add to Custom Colors") {
-                                let ns = NSColor(appState.editingColor)
-                                appState.addCustomColor(RGBAColor(nsColor: ns))
-                                appState.showColorEditor = false
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .padding(14)
-                    .frame(width: 260)
-                }
             }
             .padding(.top, 2)
         }
@@ -584,6 +574,15 @@ struct RibbonView: View {
             .frame(height: 19, alignment: .leading)
         }
         .disabled(!enabled)
+    }
+
+    private func customToolButton<Icon: View>(_ tool: ToolType, tooltip: String, @ViewBuilder icon: @escaping () -> Icon) -> some View {
+        RibbonSelectableButton(isSelected: appState.selectedTool == tool, helpText: tooltip) {
+            appState.selectedTool = tool
+        } content: {
+            icon()
+                .frame(width: 24, height: 24)
+        }
     }
 
     private func toolButton(_ tool: ToolType, symbol: String, tooltip: String) -> some View {
@@ -796,8 +795,26 @@ struct RibbonView: View {
         }
 
         RibbonSection(title: "Display") {
-            viewLargeButton(symbol: "arrow.up.left.and.arrow.down.right", title: "Full\nscreen") {
-                appState.toggleFullScreen()
+            HStack(spacing: 4) {
+                viewLargeButton(symbol: "arrow.up.left.and.arrow.down.right", title: "Full\nscreen") {
+                    appState.toggleFullScreen()
+                }
+                RibbonSelectableButton(
+                    isSelected: appState.showThumbnail && appState.zoom > 1.0,
+                    helpText: "Show Thumbnail preview (available when zoomed in > 100%)"
+                ) {
+                    appState.showThumbnail.toggle()
+                } content: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "pip")
+                            .font(.system(size: 20))
+                        Text("Thumbnail")
+                            .font(.system(size: 10))
+                    }
+                    .foregroundColor(appState.zoom > 1.0 ? Win10Theme.primaryText : Color.gray.opacity(0.45))
+                    .frame(width: 54, height: 64)
+                }
+                .disabled(appState.zoom <= 1.0)
             }
             .padding(.top, 2)
         }
