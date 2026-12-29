@@ -28,10 +28,32 @@ final class AppState {
             if oldValue == .select && selectedTool != .select {
                 commitSelection()
             }
+            if oldValue == .shape && selectedTool != .shape {
+                commitShape()
+            }
+            if oldValue == .text && selectedTool != .text {
+                commitTextBox()
+            }
         }
     }
     var selectedBrush: BrushType = .brush
     var strokeSize: StrokeSize = .medium
+
+    // Shapes
+    var selectedShape: ShapeType = .rectangle
+    var shapeOutlineStyle: ShapeMediumStyle = .solid
+    var shapeFillStyle: ShapeMediumStyle = .none
+    var activeShape: ActiveShape? = nil
+
+    // Text tool
+    var activeTextBox: ActiveTextBox? = nil
+    var textFontFamily: String = "Helvetica"
+    var textFontSize: CGFloat = 18
+    var textBold: Bool = false
+    var textItalic: Bool = false
+    var textUnderline: Bool = false
+    var textStrikethrough: Bool = false
+    var textOpaqueBackground: Bool = false
 
     // Selection & Dialogs
     var selectionMode: SelectionMode = .rectangular
@@ -114,6 +136,9 @@ final class AppState {
 
     func undo() {
         floatingSelection = nil
+        activeShape = nil
+        activeTextBox = nil
+        if selectedTab == .text { selectedTab = .home }
         activeDragSize = nil
         guard let previous = history.undo(current: canvas.snapshot()) else { return }
         canvas.restore(from: previous)
@@ -126,6 +151,9 @@ final class AppState {
 
     func redo() {
         floatingSelection = nil
+        activeShape = nil
+        activeTextBox = nil
+        if selectedTab == .text { selectedTab = .home }
         activeDragSize = nil
         guard let next = history.redo(current: canvas.snapshot()) else { return }
         canvas.restore(from: next)
@@ -165,6 +193,112 @@ final class AppState {
         beginCanvasMutation()
         canvas.resizeCanvas(newWidth: clampedW, newHeight: clampedH, fillColor: color2)
         notifyCanvasMutated()
+    }
+
+    func selectShape(_ shape: ShapeType) {
+        commitShape()
+        selectedShape = shape
+        selectedTool = .shape
+    }
+
+    func commitShape() {
+        guard let shape = activeShape else { return }
+        activeShape = nil
+        activeDragSize = nil
+        beginCanvasMutation()
+        canvas.withCGContext { ctx in
+            ShapeRenderer.draw(
+                activeShape: shape,
+                in: ctx,
+                outlineColor: color1,
+                fillColor: color2,
+                outlineStyle: shapeOutlineStyle,
+                fillStyle: shapeFillStyle,
+                lineWidth: CGFloat(strokeSize.rawValue)
+            )
+        }
+        notifyCanvasMutated()
+    }
+
+    func cancelActiveShape() {
+        activeShape = nil
+        activeDragSize = nil
+        canvasRevision &+= 1
+    }
+
+    // MARK: - Text Tool
+
+    func startTextBox(at point: CGPoint) {
+        commitTextBox()
+        let defaultW: CGFloat = min(220, max(80, CGFloat(canvas.width) - point.x))
+        let defaultH: CGFloat = max(44, textFontSize * 2.2)
+        activeTextBox = ActiveTextBox(
+            rect: CGRect(x: floor(point.x), y: floor(point.y), width: defaultW, height: defaultH),
+            text: ""
+        )
+        selectedTab = .text
+        canvasRevision &+= 1
+    }
+
+    func currentNSFont() -> NSFont {
+        var traits: NSFontTraitMask = []
+        if textBold { traits.insert(.boldFontMask) }
+        if textItalic { traits.insert(.italicFontMask) }
+        if let font = NSFontManager.shared.font(withFamily: textFontFamily, traits: traits, weight: textBold ? 9 : 5, size: textFontSize) {
+            return font
+        }
+        let fallback = NSFont(name: textFontFamily, size: textFontSize) ?? NSFont.systemFont(ofSize: textFontSize)
+        return fallback
+    }
+
+    func currentTextAttributes() -> [NSAttributedString.Key: Any] {
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: currentNSFont(),
+            .foregroundColor: color1.nsColor
+        ]
+        if textUnderline {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if textStrikethrough {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        return attrs
+    }
+
+    func commitTextBox() {
+        guard let box = activeTextBox else { return }
+        activeTextBox = nil
+        if selectedTab == .text {
+            selectedTab = .home
+        }
+        let trimmed = box.text
+        guard !trimmed.isEmpty || textOpaqueBackground else {
+            canvasRevision &+= 1
+            return
+        }
+
+        beginCanvasMutation()
+        canvas.withCGContext { ctx in
+            if textOpaqueBackground {
+                ctx.setFillColor(color2.cgColor)
+                ctx.fill(box.rect)
+            }
+            let nsGraphicsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsGraphicsCtx
+            let attributed = NSAttributedString(string: trimmed, attributes: currentTextAttributes())
+            attributed.draw(in: box.rect.insetBy(dx: 2, dy: 2))
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        notifyCanvasMutated()
+    }
+
+    func cancelTextBox() {
+        activeTextBox = nil
+        if selectedTab == .text {
+            selectedTab = .home
+        }
+        canvasRevision &+= 1
     }
 
     // MARK: - Selection Lifecycle
@@ -585,6 +719,8 @@ final class AppState {
 
     func saveDocument() {
         commitSelection()
+        commitShape()
+        commitTextBox()
         if let url = currentFileURL {
             if canvas.save(to: url) {
                 hasUnsavedChanges = false
@@ -596,6 +732,8 @@ final class AppState {
 
     func saveDocumentAs(format: ImageFileFormat? = nil) {
         commitSelection()
+        commitShape()
+        commitTextBox()
         let panel = NSSavePanel()
         let chosenFormat = format ?? .png
         panel.allowedContentTypes = [chosenFormat.utType, .png, .jpeg, .bmp, .gif, .tiff]

@@ -39,21 +39,21 @@ struct RibbonView: View {
             .menuIndicator(.hidden)
             .fixedSize()
 
-            // Ribbon Tabs
-            ForEach(RibbonTab.allCases, id: \.self) { tab in
+            // Ribbon Tabs (Home, View, and contextual Text tab when editing text)
+            ForEach(visibleTabs, id: \.self) { tab in
                 let active = appState.selectedTab == tab
                 Button {
                     appState.selectedTab = tab
                 } label: {
                     Text(tab.rawValue)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(Win10Theme.primaryText)
+                        .font(.system(size: 11.5, weight: tab == .text ? .medium : .regular))
+                        .foregroundColor(tab == .text ? Color(red: 16/255, green: 110/255, blue: 190/255) : Win10Theme.primaryText)
                         .padding(.horizontal, 14)
                         .frame(height: 24)
-                        .background(active ? Win10Theme.ribbonBackground : Color.clear)
+                        .background(active ? Win10Theme.ribbonBackground : (tab == .text ? Color(red: 232/255, green: 243/255, blue: 253/255) : Color.clear))
                         .overlay(alignment: .top) {
                             if active {
-                                Rectangle().fill(Win10Theme.ribbonBorder).frame(height: 1)
+                                Rectangle().fill(tab == .text ? Win10Theme.selectedBorder : Win10Theme.ribbonBorder).frame(height: tab == .text ? 2 : 1)
                             }
                         }
                         .overlay(alignment: .leading) {
@@ -107,17 +107,26 @@ struct RibbonView: View {
         .help(help)
     }
 
+    private var visibleTabs: [RibbonTab] {
+        appState.activeTextBox != nil ? [.home, .view, .text] : [.home, .view]
+    }
+
     // MARK: - Ribbon Body
 
     private var ribbonBody: some View {
-        HStack(spacing: 0) {
-            switch appState.selectedTab {
-            case .home:
-                homeTabContent
-            case .view:
-                viewTabContent
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                switch appState.selectedTab {
+                case .home:
+                    homeTabContent
+                case .view:
+                    viewTabContent
+                case .text:
+                    textTabContent
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .frame(minHeight: 92)
         }
         .frame(height: 92)
         .background(Win10Theme.ribbonBackground)
@@ -298,7 +307,7 @@ struct RibbonView: View {
                 HStack(spacing: 4) {
                     toolButton(.pencil, symbol: "pencil", tooltip: "Pencil")
                     toolButton(.fill, symbol: "drop.fill", tooltip: "Fill with color")
-                    toolButton(.text, symbol: "character", tooltip: "Text (coming in Phase 4)")
+                    toolButton(.text, symbol: "character", tooltip: "Text")
                 }
                 HStack(spacing: 4) {
                     toolButton(.eraser, symbol: "eraser.fill", tooltip: "Eraser")
@@ -325,6 +334,99 @@ struct RibbonView: View {
                         .font(.system(size: 10.5))
                 }
                 .frame(width: 52, height: 64)
+            }
+            .padding(.top, 2)
+        }
+
+        // 5. Shapes section (23 shapes gallery + Outline & Fill)
+        RibbonSection(title: "Shapes") {
+            HStack(spacing: 6) {
+                // Scrollable 3-row x 7-col gallery matching Windows 10 Paint
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.fixed(20), spacing: 2), count: 7),
+                        spacing: 2
+                    ) {
+                        ForEach(ShapeType.allCases, id: \.self) { shape in
+                            let isSelected = appState.selectedTool == .shape && appState.selectedShape == shape
+                            RibbonSelectableButton(isSelected: isSelected, helpText: shape.rawValue) {
+                                appState.selectShape(shape)
+                            } content: {
+                                PaintShapePreview(shapeType: shape)
+                                    .stroke(Color(red: 40/255, green: 60/255, blue: 95/255), lineWidth: 1.2)
+                                    .frame(width: 14, height: 14)
+                                    .frame(width: 20, height: 19)
+                            }
+                        }
+                    }
+                    .padding(3)
+                }
+                .frame(width: 168, height: 64)
+                .background(Color.white)
+                .overlay(Rectangle().stroke(Win10Theme.ribbonBorder, lineWidth: 1))
+
+                // Outline & Fill dropdowns
+                VStack(alignment: .leading, spacing: 4) {
+                    Menu {
+                        ForEach(ShapeMediumStyle.allCases, id: \.self) { style in
+                            Button {
+                                appState.shapeOutlineStyle = style
+                            } label: {
+                                HStack {
+                                    Text(style == .none ? "No outline" : style.rawValue)
+                                    if appState.shapeOutlineStyle == style {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square")
+                                .font(.system(size: 11))
+                                .frame(width: 14)
+                            Text("Outline")
+                                .font(.system(size: 10.5))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7))
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(height: 22)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+
+                    Menu {
+                        ForEach(ShapeMediumStyle.allCases, id: \.self) { style in
+                            Button {
+                                appState.shapeFillStyle = style
+                            } label: {
+                                HStack {
+                                    Text(style == .none ? "No fill" : style.rawValue)
+                                    if appState.shapeFillStyle == style {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.fill")
+                                .font(.system(size: 11))
+                                .frame(width: 14)
+                            Text("Fill")
+                                .font(.system(size: 10.5))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7))
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(height: 22)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
             }
             .padding(.top, 2)
         }
@@ -518,6 +620,115 @@ struct RibbonView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    // MARK: - Contextual Text Tab
+
+    private static let fontSizes: [CGFloat] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72]
+
+    @ViewBuilder
+    private var textTabContent: some View {
+        RibbonSection(title: "Font") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Picker("", selection: $appState.textFontFamily) {
+                        ForEach(NSFontManager.shared.availableFontFamilies.sorted(), id: \.self) { family in
+                            Text(family).tag(family)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                    .controlSize(.small)
+
+                    Picker("", selection: $appState.textFontSize) {
+                        ForEach(Self.fontSizes, id: \.self) { sz in
+                            Text("\(Int(sz))").tag(sz)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 58)
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 4) {
+                    RibbonSelectableButton(isSelected: appState.textBold, helpText: "Bold") {
+                        appState.textBold.toggle()
+                    } content: {
+                        Text("B").font(.system(size: 12, weight: .bold)).frame(width: 24, height: 22)
+                    }
+                    RibbonSelectableButton(isSelected: appState.textItalic, helpText: "Italic") {
+                        appState.textItalic.toggle()
+                    } content: {
+                        Text("I").font(.system(size: 12).italic()).frame(width: 24, height: 22)
+                    }
+                    RibbonSelectableButton(isSelected: appState.textUnderline, helpText: "Underline") {
+                        appState.textUnderline.toggle()
+                    } content: {
+                        Text("U").font(.system(size: 12)).underline().frame(width: 24, height: 22)
+                    }
+                    RibbonSelectableButton(isSelected: appState.textStrikethrough, helpText: "Strikethrough") {
+                        appState.textStrikethrough.toggle()
+                    } content: {
+                        Text("abc").font(.system(size: 10)).strikethrough().frame(width: 28, height: 22)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+
+        RibbonSection(title: "Background") {
+            VStack(alignment: .leading, spacing: 4) {
+                RibbonSelectableButton(isSelected: appState.textOpaqueBackground, helpText: "Opaque background (fills with Color 2)") {
+                    appState.textOpaqueBackground = true
+                } content: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.fill").font(.system(size: 11))
+                        Text("Opaque").font(.system(size: 11))
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(width: 96, height: 24, alignment: .leading)
+                }
+
+                RibbonSelectableButton(isSelected: !appState.textOpaqueBackground, helpText: "Transparent background") {
+                    appState.textOpaqueBackground = false
+                } content: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.dashed").font(.system(size: 11))
+                        Text("Transparent").font(.system(size: 11))
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(width: 96, height: 24, alignment: .leading)
+                }
+            }
+            .padding(.top, 4)
+        }
+
+        RibbonSection(title: "Colors") {
+            HStack(spacing: 6) {
+                colorSlotButton(
+                    title: "Color\n1",
+                    color: appState.color1,
+                    isActive: appState.activeColorSlot == .color1,
+                    help: "Text color (Color 1)"
+                ) {
+                    appState.activeColorSlot = .color1
+                }
+                colorSlotButton(
+                    title: "Color\n2",
+                    color: appState.color2,
+                    isActive: appState.activeColorSlot == .color2,
+                    help: "Background color (Color 2)"
+                ) {
+                    appState.activeColorSlot = .color2
+                }
+                VStack(spacing: 2) {
+                    swatchRow(Array(RGBAColor.win10Defaults[0..<10]))
+                    swatchRow(Array(RGBAColor.win10Defaults[10..<20]))
+                    customSwatchRow
+                }
+            }
+            .padding(.top, 2)
         }
     }
 

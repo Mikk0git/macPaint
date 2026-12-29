@@ -17,7 +17,7 @@ private enum SelectionHandle: CaseIterable {
 
 /// Flipped NSView inside an NSScrollView that renders the bitmap canvas, drop shadow,
 /// pixel gridlines, canvas resize handles, floating selection overlay, and handles low-latency mouse & keyboard events.
-final class CanvasDocumentNSView: NSView {
+final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
     let appState: AppState
 
     private let canvasOrigin = CGPoint(x: 10, y: 10)
@@ -53,6 +53,21 @@ final class CanvasDocumentNSView: NSView {
     private var selectionResizeOriginMouse: CGPoint = .zero
     private var selectionResizeOriginRect: CGRect = .zero
 
+    // Shape creation / editing state
+    private var isDraggingNewShape = false
+    private var shapeDragStart: CGPoint = .zero
+    private var isMovingActiveShape = false
+    private var shapeMoveOriginMouse: CGPoint = .zero
+    private var shapeMoveOriginRect: CGRect = .zero
+    private var shapeMoveOriginStart: CGPoint = .zero
+    private var shapeMoveOriginEnd: CGPoint = .zero
+    private var activeShapeHandle: SelectionHandle?
+    private var shapeResizeOriginMouse: CGPoint = .zero
+    private var shapeResizeOriginRect: CGRect = .zero
+
+    // Live Text tool editor
+    private var textEditorView: NSTextView?
+
     // Previous tool for Color Picker auto-return (Win10 Paint behavior)
     private var toolBeforePicker: ToolType = .pencil
 
@@ -76,6 +91,80 @@ final class CanvasDocumentNSView: NSView {
             cachedRevision = appState.canvasRevision
         }
         updateDocumentFrame()
+        syncTextEditor()
+        needsDisplay = true
+    }
+
+    private func syncTextEditor() {
+        guard let box = appState.activeTextBox else {
+            if let tv = textEditorView {
+                tv.removeFromSuperview()
+                textEditorView = nil
+            }
+            return
+        }
+
+        let dispRect = displayRect(forCanvasRect: box.rect)
+        let tv: NSTextView
+        if let existing = textEditorView {
+            tv = existing
+        } else {
+            tv = NSTextView(frame: dispRect)
+            tv.delegate = self
+            tv.isRichText = false
+            tv.importsGraphics = false
+            tv.isVerticallyResizable = true
+            tv.isHorizontallyResizable = false
+            tv.textContainerInset = NSSize(width: 2, height: 2)
+            tv.textContainer?.lineFragmentPadding = 0
+            addSubview(tv)
+            textEditorView = tv
+            window?.makeFirstResponder(tv)
+        }
+
+        if tv.frame != dispRect {
+            tv.frame = dispRect
+        }
+        tv.drawsBackground = appState.textOpaqueBackground
+        tv.backgroundColor = appState.textOpaqueBackground ? appState.color2.nsColor : .clear
+        tv.insertionPointColor = appState.color1.nsColor
+
+        let scaledFont = NSFont(
+            descriptor: appState.currentNSFont().fontDescriptor,
+            size: max(6, appState.textFontSize * appState.zoom)
+        ) ?? appState.currentNSFont()
+        var typingAttrs: [NSAttributedString.Key: Any] = [
+            .font: scaledFont,
+            .foregroundColor: appState.color1.nsColor
+        ]
+        if appState.textUnderline {
+            typingAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if appState.textStrikethrough {
+            typingAttrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        tv.typingAttributes = typingAttrs
+        if tv.string != box.text {
+            tv.string = box.text
+        }
+        if let storage = tv.textStorage, storage.length > 0 {
+            storage.setAttributes(typingAttrs, range: NSRange(location: 0, length: storage.length))
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard let tv = textEditorView, var box = appState.activeTextBox else { return }
+        box.text = tv.string
+        // Auto-expand box height if text grows
+        if let lm = tv.layoutManager, let tc = tv.textContainer {
+            lm.ensureLayout(for: tc)
+            let usedH = lm.usedRect(for: tc).height + 10
+            let minCanvasH = usedH / max(0.125, appState.zoom)
+            if minCanvasH > box.rect.height {
+                box.rect.size.height = ceil(minCanvasH)
+            }
+        }
+        appState.activeTextBox = box
         needsDisplay = true
     }
 
@@ -193,6 +282,18 @@ final class CanvasDocumentNSView: NSView {
         return nil
     }
 
+    private func hitTestActiveShapeHandle(at point: CGPoint) -> SelectionHandle? {
+        guard let shape = appState.activeShape,
+              shape.type != .line, shape.type != .curve, shape.type != .polygon else { return nil }
+        let disp = displayRect(forCanvasRect: shape.rect)
+        for (handle, hRect) in selectionHandleRects(for: disp) {
+            if hRect.insetBy(dx: -4, dy: -4).contains(point) {
+                return handle
+            }
+        }
+        return nil
+    }
+
     // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
@@ -233,6 +334,24 @@ final class CanvasDocumentNSView: NSView {
             }
         }
 
+        // Active shape live preview (clipped to canvas bounds)
+        if let shape = appState.activeShape {
+            ctx.saveGState()
+            ctx.clip(to: canvasRect)
+            ctx.translateBy(x: canvasOrigin.x, y: canvasOrigin.y)
+            ctx.scaleBy(x: appState.zoom, y: appState.zoom)
+            ShapeRenderer.draw(
+                activeShape: shape,
+                in: ctx,
+                outlineColor: appState.color1,
+                fillColor: appState.color2,
+                outlineStyle: appState.shapeOutlineStyle,
+                fillStyle: appState.shapeFillStyle,
+                lineWidth: CGFloat(appState.strokeSize.rawValue)
+            )
+            ctx.restoreGState()
+        }
+
         // Optional pixel gridlines when zoomed in >= 200%
         if appState.showGridlines && appState.zoom >= 2.0 {
             drawGridlines(in: ctx, canvasRect: canvasRect)
@@ -241,6 +360,23 @@ final class CanvasDocumentNSView: NSView {
         // Floating selection dashed frame & 8 resize handles
         if let sel = appState.floatingSelection {
             drawSelectionOverlay(for: sel.rect, in: ctx)
+        }
+
+        // Active shape dashed frame & 8 resize handles
+        if let shape = appState.activeShape, !isDraggingNewShape {
+            if shape.type != .line && shape.type != .curve && shape.type != .polygon {
+                drawSelectionOverlay(for: shape.rect, in: ctx)
+            } else {
+                let bounds = ShapeRenderer.path(for: shape).boundingBox
+                if bounds.width > 0 || bounds.height > 0 {
+                    drawDashedBox(displayRect(forCanvasRect: bounds.insetBy(dx: -2, dy: -2)), in: ctx)
+                }
+            }
+        }
+
+        // Active text box dashed frame
+        if let box = appState.activeTextBox {
+            drawDashedBox(displayRect(forCanvasRect: box.rect), in: ctx)
         }
 
         // Live marquee when dragging a new rectangular selection
@@ -426,6 +562,21 @@ final class CanvasDocumentNSView: NSView {
     // MARK: - Keyboard Events
 
     override func keyDown(with event: NSEvent) {
+        if appState.activeShape != nil {
+            switch event.keyCode {
+            case 36, 76: // Return / Enter -> commit shape
+                appState.commitShape()
+                syncWithState()
+                return
+            case 53, 51, 117: // Escape / Delete -> cancel shape
+                appState.cancelActiveShape()
+                syncWithState()
+                return
+            default:
+                break
+            }
+        }
+
         if appState.floatingSelection != nil {
             let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
             switch event.keyCode {
@@ -508,7 +659,7 @@ final class CanvasDocumentNSView: NSView {
             appState.cursorPosition = px
             hoverPixelPoint = px
             switch appState.selectedTool {
-            case .pencil, .brush, .fill, .colorPicker, .magnifier, .select:
+            case .pencil, .brush, .fill, .colorPicker, .magnifier, .select, .shape:
                 NSCursor.crosshair.set()
             case .text:
                 NSCursor.iBeam.set()
@@ -551,6 +702,82 @@ final class CanvasDocumentNSView: NSView {
         window?.makeFirstResponder(self)
         let viewPt = convert(event.locationInWindow, from: nil)
         let cgPt = canvasCGPoint(for: viewPt)
+
+        // 0. Active Text Box: clicking outside commits it
+        if let box = appState.activeTextBox {
+            if !displayRect(forCanvasRect: box.rect).contains(viewPt) {
+                appState.commitTextBox()
+                syncWithState()
+                if appState.selectedTool == .text {
+                    let px = pixelPoint(for: viewPt)
+                    if isInsideCanvas(px) && !isRightButton {
+                        appState.startTextBox(at: cgPt)
+                        syncWithState()
+                    }
+                    return
+                }
+            } else {
+                return
+            }
+        }
+
+        // 0.5 Active Shape editing (curve bends, polygon vertices, move, resize, or commit on outside click)
+        if var shape = appState.activeShape {
+            // Curve 2-stage bending
+            if shape.type == .curve && shape.curveStage > 0 {
+                if shape.curveStage == 1 {
+                    shape.controlPoint1 = cgPt
+                    shape.controlPoint2 = cgPt
+                } else {
+                    shape.controlPoint2 = cgPt
+                }
+                appState.activeShape = shape
+                needsDisplay = true
+                return
+            }
+
+            // Polygon multi-click vertices
+            if shape.type == .polygon && !shape.polygonClosed {
+                if let first = shape.polygonPoints.first,
+                   hypot(cgPt.x - first.x, cgPt.y - first.y) < 8 || event.clickCount >= 2 {
+                    shape.polygonClosed = true
+                    appState.activeShape = shape
+                    needsDisplay = true
+                    return
+                } else {
+                    shape.polygonPoints.append(cgPt)
+                    appState.activeShape = shape
+                    needsDisplay = true
+                    return
+                }
+            }
+
+            // Standard shape handle resize or move
+            if !isRightButton {
+                if let sHandle = hitTestActiveShapeHandle(at: viewPt) {
+                    activeShapeHandle = sHandle
+                    shapeResizeOriginMouse = cgPt
+                    shapeResizeOriginRect = shape.rect
+                    return
+                }
+                let hitBox: CGRect = (shape.type == .line || shape.type == .curve || shape.type == .polygon)
+                    ? displayRect(forCanvasRect: ShapeRenderer.path(for: shape).boundingBox.insetBy(dx: -6, dy: -6))
+                    : displayRect(forCanvasRect: shape.rect)
+                if hitBox.contains(viewPt) {
+                    isMovingActiveShape = true
+                    shapeMoveOriginMouse = cgPt
+                    shapeMoveOriginRect = shape.rect
+                    shapeMoveOriginStart = shape.startPoint
+                    shapeMoveOriginEnd = shape.endPoint
+                    NSCursor.closedHand.set()
+                    return
+                }
+            }
+
+            // Clicked outside active shape -> commit it!
+            appState.commitShape()
+            refreshBitmapAndRedraw()
+        }
 
         // 1. Active selection handle or move hit test (left button)
         if !isRightButton, let sel = appState.floatingSelection {
@@ -659,14 +886,146 @@ final class CanvasDocumentNSView: NSView {
             appState.notifyCanvasMutated()
             refreshBitmapAndRedraw()
 
+        case .shape:
+            isDraggingNewShape = true
+            shapeDragStart = cgPt
+            let swapped = isRightButton
+            var newShape = ActiveShape(
+                type: appState.selectedShape,
+                rect: CGRect(origin: cgPt, size: .zero),
+                startPoint: cgPt,
+                endPoint: cgPt,
+                controlPoint1: cgPt,
+                controlPoint2: cgPt,
+                curveStage: 0,
+                polygonPoints: appState.selectedShape == .polygon ? [cgPt, cgPt] : [],
+                polygonClosed: false,
+                swappedColors: swapped
+            )
+            if appState.selectedShape == .polygon {
+                newShape.polygonPoints = [cgPt, cgPt]
+            }
+            appState.activeShape = newShape
+            appState.activeDragSize = (0, 0)
+            needsDisplay = true
+
         case .text:
-            break
+            guard !isRightButton else { return }
+            appState.startTextBox(at: cgPt)
+            syncWithState()
         }
     }
 
     private func handlePointerDragged(with event: NSEvent) {
         let viewPt = convert(event.locationInWindow, from: nil)
         let cgPt = canvasCGPoint(for: viewPt)
+
+        // Active shape handle resize
+        if let sHandle = activeShapeHandle, var shape = appState.activeShape {
+            let dx = round(cgPt.x - shapeResizeOriginMouse.x)
+            let dy = round(cgPt.y - shapeResizeOriginMouse.y)
+            var r = shapeResizeOriginRect
+            switch sHandle {
+            case .topLeft:
+                let newMinX = min(r.maxX - 1, r.minX + dx)
+                let newMinY = min(r.maxY - 1, r.minY + dy)
+                r = CGRect(x: newMinX, y: newMinY, width: r.maxX - newMinX, height: r.maxY - newMinY)
+            case .top:
+                let newMinY = min(r.maxY - 1, r.minY + dy)
+                r = CGRect(x: r.minX, y: newMinY, width: r.width, height: r.maxY - newMinY)
+            case .topRight:
+                let newMaxX = max(r.minX + 1, r.maxX + dx)
+                let newMinY = min(r.maxY - 1, r.minY + dy)
+                r = CGRect(x: r.minX, y: newMinY, width: newMaxX - r.minX, height: r.maxY - newMinY)
+            case .left:
+                let newMinX = min(r.maxX - 1, r.minX + dx)
+                r = CGRect(x: newMinX, y: r.minY, width: r.maxX - newMinX, height: r.height)
+            case .right:
+                r.size.width = max(1, r.width + dx)
+            case .bottomLeft:
+                let newMinX = min(r.maxX - 1, r.minX + dx)
+                let newMaxY = max(r.minY + 1, r.maxY + dy)
+                r = CGRect(x: newMinX, y: r.minY, width: r.maxX - newMinX, height: newMaxY - r.minY)
+            case .bottom:
+                r.size.height = max(1, r.height + dy)
+            case .bottomRight:
+                r.size.width = max(1, r.width + dx)
+                r.size.height = max(1, r.height + dy)
+            }
+            shape.rect = r
+            appState.activeShape = shape
+            appState.activeDragSize = (Int(round(r.width)), Int(round(r.height)))
+            needsDisplay = true
+            return
+        }
+
+        // Active shape move
+        if isMovingActiveShape, var shape = appState.activeShape {
+            let dx = round(cgPt.x - shapeMoveOriginMouse.x)
+            let dy = round(cgPt.y - shapeMoveOriginMouse.y)
+            shape.rect.origin = CGPoint(x: shapeMoveOriginRect.origin.x + dx, y: shapeMoveOriginRect.origin.y + dy)
+            shape.startPoint = CGPoint(x: shapeMoveOriginStart.x + dx, y: shapeMoveOriginStart.y + dy)
+            shape.endPoint = CGPoint(x: shapeMoveOriginEnd.x + dx, y: shapeMoveOriginEnd.y + dy)
+            appState.activeShape = shape
+            needsDisplay = true
+            return
+        }
+
+        // Curve bending drag (stages 1 & 2)
+        if var shape = appState.activeShape, shape.type == .curve, shape.curveStage > 0, !isDraggingNewShape {
+            if shape.curveStage == 1 {
+                shape.controlPoint1 = cgPt
+                shape.controlPoint2 = cgPt
+            } else {
+                shape.controlPoint2 = cgPt
+            }
+            appState.activeShape = shape
+            needsDisplay = true
+            return
+        }
+
+        // Dragging new shape creation
+        if isDraggingNewShape, var shape = appState.activeShape {
+            let shiftHeld = event.modifierFlags.contains(.shift)
+            var endPt = cgPt
+
+            if shape.type == .line || shape.type == .curve {
+                if shiftHeld {
+                    // Snap to 45-degree increments (horizontal, vertical, diagonal)
+                    let dx = endPt.x - shapeDragStart.x
+                    let dy = endPt.y - shapeDragStart.y
+                    let angle = atan2(dy, dx)
+                    let snapped = round(angle / (.pi / 4)) * (.pi / 4)
+                    let dist = hypot(dx, dy)
+                    endPt = CGPoint(x: shapeDragStart.x + cos(snapped) * dist, y: shapeDragStart.y + sin(snapped) * dist)
+                }
+                shape.endPoint = endPt
+                shape.controlPoint1 = CGPoint(x: (shapeDragStart.x + endPt.x) / 2, y: (shapeDragStart.y + endPt.y) / 2)
+                shape.controlPoint2 = shape.controlPoint1
+                shape.rect = normalizedRect(from: shapeDragStart, to: endPt)
+            } else if shape.type == .polygon {
+                if shape.polygonPoints.count >= 2 {
+                    shape.polygonPoints[shape.polygonPoints.count - 1] = endPt
+                }
+                shape.rect = normalizedRect(from: shapeDragStart, to: endPt)
+            } else {
+                if shiftHeld {
+                    let dx = endPt.x - shapeDragStart.x
+                    let dy = endPt.y - shapeDragStart.y
+                    let side = max(abs(dx), abs(dy))
+                    endPt = CGPoint(
+                        x: shapeDragStart.x + (dx >= 0 ? side : -side),
+                        y: shapeDragStart.y + (dy >= 0 ? side : -side)
+                    )
+                }
+                shape.rect = normalizedRect(from: shapeDragStart, to: endPt)
+            }
+
+            appState.activeShape = shape
+            appState.activeDragSize = (Int(round(shape.rect.width)), Int(round(shape.rect.height)))
+            needsDisplay = true
+            return
+        }
 
         // Selection handle resize
         if let selHandle = activeSelectionHandle, var sel = appState.floatingSelection {
@@ -793,6 +1152,47 @@ final class CanvasDocumentNSView: NSView {
     }
 
     private func handlePointerUp() {
+        if activeShapeHandle != nil {
+            activeShapeHandle = nil
+            needsDisplay = true
+            return
+        }
+
+        if isMovingActiveShape {
+            isMovingActiveShape = false
+            NSCursor.openHand.set()
+            needsDisplay = true
+            return
+        }
+
+        if isDraggingNewShape {
+            isDraggingNewShape = false
+            if var shape = appState.activeShape {
+                if shape.type == .curve {
+                    shape.curveStage = 1
+                    appState.activeShape = shape
+                } else if shape.type == .polygon {
+                    // Stay in polygon vertex-adding mode
+                } else if shape.rect.width < 1 && shape.rect.height < 1 && shape.type != .line {
+                    appState.cancelActiveShape()
+                }
+            }
+            needsDisplay = true
+            return
+        }
+
+        if var shape = appState.activeShape, shape.type == .curve, shape.curveStage > 0 {
+            if shape.curveStage == 1 {
+                shape.curveStage = 2
+                appState.activeShape = shape
+            } else {
+                appState.commitShape()
+                refreshBitmapAndRedraw()
+            }
+            needsDisplay = true
+            return
+        }
+
         if activeSelectionHandle != nil {
             activeSelectionHandle = nil
             needsDisplay = true

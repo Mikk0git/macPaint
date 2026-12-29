@@ -75,6 +75,7 @@ struct RGBAColor: Equatable, Hashable, Sendable {
 enum RibbonTab: String, CaseIterable, Sendable {
     case home = "Home"
     case view = "View"
+    case text = "Text"
 }
 
 enum ToolType: String, CaseIterable, Sendable {
@@ -86,6 +87,7 @@ enum ToolType: String, CaseIterable, Sendable {
     case magnifier = "Magnifier"
     case brush = "Brushes"
     case select = "Select"
+    case shape = "Shapes"
 }
 
 enum BrushType: String, CaseIterable, Sendable {
