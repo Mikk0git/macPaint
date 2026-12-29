@@ -2,12 +2,23 @@ import SwiftUI
 import AppKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var appState: AppState?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func attachWindowDelegate() {
+        if let win = NSApplication.shared.windows.first {
+            win.delegate = self
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let state = appState else { return true }
+        return state.confirmDiscardUnsavedChanges()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -41,6 +52,7 @@ struct MacPaintApp: App {
                 .frame(minWidth: 920, minHeight: 580)
                 .onAppear {
                     appDelegate.appState = appState
+                    appDelegate.attachWindowDelegate()
                 }
         }
         .defaultSize(width: 1260, height: 820)

@@ -116,6 +116,21 @@ struct MacPaintEngineTests {
         }
     }
 
+    @Test("Color Eraser replaces only Color 1 pixels with Color 2")
+    func colorEraserReplacesOnlyTargetColor() {
+        let canvas = BitmapCanvas(width: 6, height: 6, fillColor: .white)
+        let red = RGBAColor(hex: 0xED1C24)
+        let blue = RGBAColor(hex: 0x00A2E8)
+        let green = RGBAColor(hex: 0x22B14C)
+        canvas.setPixel(x: 2, y: 2, color: red)
+        canvas.setPixel(x: 3, y: 2, color: blue)
+
+        canvas.stampColorEraserSquare(centerX: 2, centerY: 2, size: 4, targetColor: red, replacementColor: green)
+        #expect(canvas.pixel(atX: 2, y: 2) == green) // matched Color 1 -> replaced with Color 2
+        #expect(canvas.pixel(atX: 3, y: 2) == blue)  // untouched!
+        #expect(canvas.pixel(atX: 1, y: 1) == .white) // untouched!
+    }
+
     @Test("EditColorsModel HSL/RGB round-trip accuracy")
     @MainActor
     func hslRGBRoundTrip() {

@@ -30,10 +30,12 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
     // Drawing state
     private let brushEngine = BrushEngine()
     private var isDrawing = false
+    private var isColorErasing = false
     private var activeStrokeColor: RGBAColor = .black
     private var lastPixelPoint: (Int, Int)?
     private var lastCGPoint: CGPoint?
     private var hoverPixelPoint: (Int, Int)?
+    private var airbrushTimer: Timer?
 
     // Canvas resize handle dragging state
     private var activeCanvasResizeHandle: CanvasResizeHandle?
@@ -526,6 +528,26 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             ctx.restoreGState()
         }
 
+        // Magnifier zoom viewport preview box on hover (authentic Win10 Paint detail)
+        if appState.selectedTool == .magnifier, let hp = hoverPixelPoint, isInsideCanvas(hp),
+           let visible = enclosingScrollView?.contentView.bounds {
+            let nextZoom = AppState.zoomLevels.first(where: { $0 > appState.zoom + 0.001 }) ?? appState.zoom
+            if nextZoom > appState.zoom {
+                let ratio = appState.zoom / nextZoom
+                let boxW = visible.width * ratio
+                let boxH = visible.height * ratio
+                let centerX = canvasOrigin.x + CGFloat(hp.0) * appState.zoom
+                let centerY = canvasOrigin.y + CGFloat(hp.1) * appState.zoom
+                let magRect = CGRect(x: centerX - boxW / 2, y: centerY - boxH / 2, width: boxW, height: boxH)
+                    .intersection(canvasRect)
+                ctx.saveGState()
+                ctx.setStrokeColor(NSColor.black.cgColor)
+                ctx.setLineWidth(1)
+                ctx.stroke(magRect.insetBy(dx: 0.5, dy: 0.5))
+                ctx.restoreGState()
+            }
+        }
+
         // Live dashed preview rectangle when dragging a canvas resize handle
         if let preview = previewCanvasResizeDimensions {
             let zoom = appState.zoom
@@ -734,7 +756,7 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
         appState.cursorPosition = nil
         hoverPixelPoint = nil
         NSCursor.arrow.set()
-        if appState.selectedTool == .eraser {
+        if appState.selectedTool == .eraser || appState.selectedTool == .magnifier {
             needsDisplay = true
         }
     }
@@ -771,7 +793,16 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             appState.cursorPosition = px
             hoverPixelPoint = px
             switch appState.selectedTool {
-            case .pencil, .brush, .fill, .colorPicker, .magnifier, .select, .shape:
+            case .pencil:
+                ToolCursors.pencil.set()
+            case .fill:
+                ToolCursors.bucket.set()
+            case .colorPicker:
+                ToolCursors.eyedropper.set()
+            case .magnifier:
+                ToolCursors.magnifier.set()
+                needsDisplay = true
+            case .brush, .select, .shape:
                 NSCursor.crosshair.set()
             case .text:
                 NSCursor.iBeam.set()
@@ -920,7 +951,12 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
                     return
                 }
                 if displayRect(forCanvasRect: sel.rect).contains(viewPt) {
-                    appState.ensureSelectionLifted()
+                    let optionClone = event.modifierFlags.contains(.option)
+                    if optionClone && sel.isLifted {
+                        appState.stampSelectionWithoutDismissing()
+                    } else {
+                        appState.ensureSelectionLifted(cloneInPlace: optionClone)
+                    }
                     isDraggingSelection = true
                     selectionDragOriginMouse = cgPt
                     selectionDragOriginRect = appState.floatingSelection?.rect ?? sel.rect
@@ -965,10 +1001,14 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             needsDisplay = true
 
         case .magnifier:
+            let oldZoom = appState.zoom
             if isRightButton {
                 appState.zoomOut()
             } else {
                 appState.zoomIn()
+            }
+            if appState.zoom != oldZoom {
+                centerScrollView(onCanvasPoint: cgPt)
             }
 
         case .colorPicker:
@@ -1001,9 +1041,21 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
         case .eraser:
             appState.beginCanvasMutation()
             isDrawing = true
+            isColorErasing = isRightButton
             activeStrokeColor = appState.color2
             lastPixelPoint = px
-            appState.canvas.stampSquare(centerX: px.0, centerY: px.1, size: appState.strokeSize.eraserSize, color: activeStrokeColor)
+            if isColorErasing {
+                // Classic MS Paint Right-click Color Eraser: replaces ONLY Color 1 with Color 2
+                appState.canvas.stampColorEraserSquare(
+                    centerX: px.0,
+                    centerY: px.1,
+                    size: appState.strokeSize.eraserSize,
+                    targetColor: appState.color1,
+                    replacementColor: appState.color2
+                )
+            } else {
+                appState.canvas.stampSquare(centerX: px.0, centerY: px.1, size: appState.strokeSize.eraserSize, color: activeStrokeColor)
+            }
             appState.notifyCanvasMutated()
             refreshBitmapAndRedraw()
 
@@ -1023,6 +1075,9 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             )
             appState.notifyCanvasMutated()
             refreshBitmapAndRedraw()
+            if appState.selectedBrush == .airbrush {
+                startAirbrushTimer()
+            }
 
         case .shape:
             isDraggingNewShape = true
@@ -1256,13 +1311,18 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             return
         }
 
-        // Selection move
+        // Selection move (hold Shift for classic MS Paint trail/smear stamping!)
         if isDraggingSelection, var sel = appState.floatingSelection {
             let dx = round(cgPt.x - selectionDragOriginMouse.x)
             let dy = round(cgPt.y - selectionDragOriginMouse.y)
             sel.rect.origin = CGPoint(x: selectionDragOriginRect.origin.x + dx, y: selectionDragOriginRect.origin.y + dy)
             appState.floatingSelection = sel
-            needsDisplay = true
+            if event.modifierFlags.contains(.shift) {
+                appState.stampSelectionWithoutDismissing()
+                refreshBitmapAndRedraw()
+            } else {
+                needsDisplay = true
+            }
             return
         }
 
@@ -1321,7 +1381,17 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
 
         case .eraser:
             let start = lastPixelPoint ?? px
-            appState.canvas.drawAliasedLine(from: start, to: px, size: appState.strokeSize.eraserSize, color: activeStrokeColor)
+            if isColorErasing {
+                appState.canvas.drawColorEraserLine(
+                    from: start,
+                    to: px,
+                    size: appState.strokeSize.eraserSize,
+                    targetColor: appState.color1,
+                    replacementColor: appState.color2
+                )
+            } else {
+                appState.canvas.drawAliasedLine(from: start, to: px, size: appState.strokeSize.eraserSize, color: activeStrokeColor)
+            }
             lastPixelPoint = px
             appState.notifyCanvasMutated()
             refreshBitmapAndRedraw()
@@ -1445,9 +1515,45 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
             return
         }
 
+        stopAirbrushTimer()
         isDrawing = false
+        isColorErasing = false
         lastPixelPoint = nil
         lastCGPoint = nil
+    }
+
+    private func startAirbrushTimer() {
+        stopAirbrushTimer()
+        airbrushTimer = Timer.scheduledTimer(withTimeInterval: 0.035, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isDrawing, let pt = self.lastCGPoint else { return }
+                self.brushEngine.drawSegment(
+                    on: self.appState.canvas,
+                    brush: .airbrush,
+                    from: pt,
+                    to: pt,
+                    strokeSize: self.appState.strokeSize,
+                    color: self.activeStrokeColor
+                )
+                self.appState.notifyCanvasMutated()
+                self.refreshBitmapAndRedraw()
+            }
+        }
+    }
+
+    private func stopAirbrushTimer() {
+        airbrushTimer?.invalidate()
+        airbrushTimer = nil
+    }
+
+    private func centerScrollView(onCanvasPoint canvasPt: CGPoint) {
+        updateDocumentFrame()
+        guard let scrollView = enclosingScrollView else { return }
+        let visible = scrollView.contentView.bounds.size
+        let targetX = max(0, canvasOrigin.x + canvasPt.x * appState.zoom - visible.width / 2)
+        let targetY = max(0, canvasOrigin.y + canvasPt.y * appState.zoom - visible.height / 2)
+        scrollView.contentView.scroll(to: CGPoint(x: targetX, y: targetY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     private func normalizedRect(from a: CGPoint, to b: CGPoint) -> CGRect {

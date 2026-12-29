@@ -407,12 +407,32 @@ final class AppState {
         canvasRevision &+= 1
     }
 
+    /// Stamps the current floating selection onto the canvas WITHOUT dismissing it (used for Shift-smear & Option-clone).
+    func stampSelectionWithoutDismissing() {
+        guard let sel = floatingSelection else { return }
+        let (destX, destY, _, _) = sel.intRect
+        let rendered = sel.renderedBuffer()
+        let keyColor: RGBAColor? = transparentSelection ? color2 : nil
+        canvas.blit(
+            pixels: rendered.pixels,
+            width: rendered.width,
+            height: rendered.height,
+            mask: rendered.mask,
+            toX: destX,
+            toY: destY,
+            transparentColor: keyColor
+        )
+        notifyCanvasMutated()
+    }
+
     /// Lifts an unlifted selection off the canvas (recording an undo snapshot and filling the hole with Color 2).
-    func ensureSelectionLifted() {
+    func ensureSelectionLifted(cloneInPlace: Bool = false) {
         guard var sel = floatingSelection, !sel.isLifted else { return }
         beginCanvasMutation()
-        let (x, y, w, h) = sel.intRect
-        canvas.clearRegion(x: x, y: y, width: w, height: h, mask: sel.sourceMask, fillColor: color2)
+        if !cloneInPlace {
+            let (x, y, w, h) = sel.intRect
+            canvas.clearRegion(x: x, y: y, width: w, height: h, mask: sel.sourceMask, fillColor: color2)
+        }
         sel.isLifted = true
         floatingSelection = sel
         notifyCanvasMutated()

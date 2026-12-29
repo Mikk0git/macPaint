@@ -224,6 +224,52 @@ final class BitmapCanvas {
         }
     }
 
+    /// Classic MS Paint Color Eraser (Right-click + Eraser): replaces ONLY pixels matching `targetColor` (Color 1) with `replacementColor` (Color 2).
+    func stampColorEraserSquare(centerX cx: Int, centerY cy: Int, size: Int, targetColor: RGBAColor, replacementColor: RGBAColor) {
+        let s = max(1, size)
+        let half = s / 2
+        let minX = max(0, cx - half)
+        let maxX = min(width - 1, cx - half + s - 1)
+        let minY = max(0, cy - half)
+        let maxY = min(height - 1, cy - half + s - 1)
+        guard minX <= maxX, minY <= maxY else { return }
+
+        pixels.withUnsafeMutableBufferPointer { buf in
+            for y in minY...maxY {
+                let rowOffset = y * width * 4
+                for x in minX...maxX {
+                    let idx = rowOffset + x * 4
+                    if buf[idx] == targetColor.r && buf[idx + 1] == targetColor.g && buf[idx + 2] == targetColor.b {
+                        buf[idx] = replacementColor.r
+                        buf[idx + 1] = replacementColor.g
+                        buf[idx + 2] = replacementColor.b
+                        buf[idx + 3] = replacementColor.a
+                    }
+                }
+            }
+        }
+    }
+
+    func drawColorEraserLine(from p0: (Int, Int), to p1: (Int, Int), size: Int, targetColor: RGBAColor, replacementColor: RGBAColor) {
+        var x0 = p0.0
+        var y0 = p0.1
+        let x1 = p1.0
+        let y1 = p1.1
+        let dx = abs(x1 - x0)
+        let dy = -abs(y1 - y0)
+        let sx = x0 < x1 ? 1 : -1
+        let sy = y0 < y1 ? 1 : -1
+        var err = dx + dy
+
+        while true {
+            stampColorEraserSquare(centerX: x0, centerY: y0, size: size, targetColor: targetColor, replacementColor: replacementColor)
+            if x0 == x1 && y0 == y1 { break }
+            let e2 = 2 * err
+            if e2 >= dy { err += dy; x0 += sx }
+            if e2 <= dx { err += dx; y0 += sy }
+        }
+    }
+
     /// Draws a smooth anti-aliased round brush stroke via CoreGraphics directly onto the pixel buffer.
     func drawSmoothBrushLine(from p0: CGPoint, to p1: CGPoint, size: CGFloat, color: RGBAColor) {
         withCGContext { ctx in
