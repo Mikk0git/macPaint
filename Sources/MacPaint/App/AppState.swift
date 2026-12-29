@@ -584,7 +584,7 @@ final class AppState {
 
     func pasteFromFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .bmp, .gif, .tiff]
+        panel.allowedContentTypes = [.png, .jpeg, .heic, .webP, .bmp, .gif, .tiff]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.title = "Paste From"
@@ -812,7 +812,7 @@ final class AppState {
     func openDocument() {
         guard confirmDiscardUnsavedChanges() else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .bmp, .gif, .tiff]
+        panel.allowedContentTypes = [.png, .jpeg, .heic, .webP, .bmp, .gif, .tiff]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.title = "Open"
@@ -861,7 +861,7 @@ final class AppState {
         commitTextBox()
         let panel = NSSavePanel()
         let chosenFormat = format ?? .png
-        panel.allowedContentTypes = [chosenFormat.utType, .png, .jpeg, .bmp, .gif, .tiff]
+        panel.allowedContentTypes = [chosenFormat.utType, .png, .jpeg, .heic, .bmp, .gif, .tiff]
         panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? "Untitled.\(chosenFormat.rawValue)"
         panel.title = "Save As"
         guard panel.runModal() == .OK, let url = panel.url else { return }

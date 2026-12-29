@@ -24,6 +24,7 @@ struct RibbonView: View {
                 Menu("Save as") {
                     Button("PNG picture") { appState.saveDocumentAs(format: .png) }
                     Button("JPEG picture") { appState.saveDocumentAs(format: .jpeg) }
+                    Button("HEIC picture") { appState.saveDocumentAs(format: .heic) }
                     Button("BMP picture") { appState.saveDocumentAs(format: .bmp) }
                     Button("GIF picture") { appState.saveDocumentAs(format: .gif) }
                     Button("TIFF picture") { appState.saveDocumentAs(format: .tiff) }

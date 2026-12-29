@@ -2,20 +2,29 @@
 set -euo pipefail
 
 CONFIG="${1:-debug}"
+UNIVERSAL="${2:-}"
+VERSION="${VERSION:-1.0.0}"
 APP_NAME="MacPaint"
-BUILD_DIR=".build/${CONFIG}"
 APP_BUNDLE="build/${APP_NAME}.app"
 
-echo "Building ${APP_NAME} (${CONFIG})..."
-CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/tmp/macpaint-clang-cache}" \
-    swift build -c "${CONFIG}" --disable-sandbox --cache-path /tmp/macpaint-spm-cache --scratch-path .build
+if [ "${UNIVERSAL}" = "--universal" ]; then
+    echo "Building ${APP_NAME} (${CONFIG}, universal arm64 + x86_64)..."
+    CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/tmp/macpaint-clang-cache}" \
+        swift build -c "${CONFIG}" --arch arm64 --arch x86_64 --disable-sandbox --cache-path /tmp/macpaint-spm-cache --scratch-path .build
+    BIN_PATH=".build/apple/Products/$(echo "${CONFIG}" | awk '{print toupper(substr($0,1,1)) tolower(substr($0,2))}')/${APP_NAME}"
+else
+    echo "Building ${APP_NAME} (${CONFIG})..."
+    CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/tmp/macpaint-clang-cache}" \
+        swift build -c "${CONFIG}" --disable-sandbox --cache-path /tmp/macpaint-spm-cache --scratch-path .build
+    BIN_PATH=".build/${CONFIG}/${APP_NAME}"
+fi
 
 echo "Packaging ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
 
-cp "${BUILD_DIR}/${APP_NAME}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 
 # Generate AppIcon.icns if not yet cached in build/
 if [ ! -f "build/AppIcon.icns" ]; then
@@ -38,7 +47,7 @@ if [ ! -f "build/AppIcon.icns" ]; then
 fi
 cp build/AppIcon.icns "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
+cat > "${APP_BUNDLE}/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -58,7 +67,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -80,6 +89,8 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
             <array>
                 <string>public.png</string>
                 <string>public.jpeg</string>
+                <string>public.heic</string>
+                <string>org.webmproject.webp</string>
                 <string>com.microsoft.bmp</string>
                 <string>com.compuserve.gif</string>
                 <string>public.tiff</string>
@@ -89,5 +100,8 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
 </dict>
 </plist>
 EOF
+
+# Ad-hoc sign so macOS recognizes the bundle integrity cleanly
+codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
 echo "Done! Launch with: open ${APP_BUNDLE}"

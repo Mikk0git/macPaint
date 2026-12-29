@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 enum ImageFileFormat: String, CaseIterable {
     case png = "png"
     case jpeg = "jpg"
+    case heic = "heic"
+    case webp = "webp"
     case bmp = "bmp"
     case gif = "gif"
     case tiff = "tiff"
@@ -14,6 +16,8 @@ enum ImageFileFormat: String, CaseIterable {
         switch self {
         case .png: return .png
         case .jpeg: return .jpeg
+        case .heic: return .heic
+        case .webp: return .webP
         case .bmp: return .bmp
         case .gif: return .gif
         case .tiff: return .tiff
@@ -23,6 +27,8 @@ enum ImageFileFormat: String, CaseIterable {
     static func from(url: URL) -> ImageFileFormat {
         switch url.pathExtension.lowercased() {
         case "jpg", "jpeg": return .jpeg
+        case "heic", "heif": return .heic
+        case "webp": return .webp
         case "bmp": return .bmp
         case "gif": return .gif
         case "tif", "tiff": return .tiff

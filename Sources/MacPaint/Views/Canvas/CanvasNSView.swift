@@ -234,7 +234,7 @@ final class CanvasDocumentNSView: NSView, NSTextViewDelegate {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
               let first = urls.first else { return nil }
         let ext = first.pathExtension.lowercased()
-        let allowed: Set<String> = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"]
+        let allowed: Set<String> = ["png", "jpg", "jpeg", "heic", "heif", "webp", "bmp", "gif", "tif", "tiff"]
         return allowed.contains(ext) ? first : nil
     }
 

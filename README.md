@@ -28,7 +28,19 @@ A native macOS clone of **Windows 10 MS Paint**, built in pure **Swift** (SwiftU
   - 20 classic Windows 10 default colors, 10 custom slots, and classic **Edit Colors** dialog (48 basic colors, Hue/Sat spectrum, Luminance bar, RGB/HSL).
   - Crisp nearest-neighbor zoom, pinch-to-zoom, synchronized pixel **Rulers**, **Gridlines**, floating **Thumbnail** preview, and Full Screen.
 - **File I/O & macOS Integration**
-  - Open, Save, Save As (**PNG, JPEG, BMP, GIF, TIFF**), Recent pictures, Drag & Drop images onto the canvas, Finder *Open With*, Image **Properties** (incl. Black & White mode), **Print**, custom `AppIcon.icns`, and unsaved changes prompt.
+  - Open, Save, Save As (**PNG, JPEG, HEIC, WebP, BMP, GIF, TIFF**), Recent pictures, Drag & Drop images onto the canvas, Finder *Open With*, Image **Properties** (incl. Black & White mode), **Print**, custom `AppIcon.icns`, and unsaved changes prompt.
+
+## Installation
+
+### Download (macOS 14+ — Apple Silicon & Intel)
+1. Download the latest **`MacPaint-x.x.x.dmg`** from [GitHub Releases](https://github.com/mikk0git/MacPaint/releases).
+2. Open the `.dmg` and drag **MacPaint.app** into your **Applications** folder.
+3. **First launch (unsigned app):** Because this open-source build is not notarized with a paid Apple Developer account, macOS Gatekeeper may block the first launch. To allow it once:
+   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to MacPaint — *or* run:
+     ```bash
+     xattr -cr /Applications/MacPaint.app
+     ```
+4. To edit any photo, use **File → Open**, drag & drop the image onto the canvas, or right-click a photo in Finder and choose **Open With → MacPaint**.
 
 ## Requirements
 
@@ -45,6 +57,11 @@ open build/MacPaint.app
 # Optimized release build
 ./scripts/build_app.sh release
 open build/MacPaint.app
+
+# Build drag-to-Applications .dmg installer
+./scripts/build_dmg.sh
+# Or Universal Binary (Apple Silicon + Intel) .dmg:
+./scripts/build_dmg.sh --universal
 
 # Run unit tests
 swift test
