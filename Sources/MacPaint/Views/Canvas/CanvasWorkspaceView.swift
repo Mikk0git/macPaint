@@ -1,0 +1,35 @@
+import SwiftUI
+import AppKit
+
+/// Hosts `CanvasDocumentNSView` inside an AppKit `NSScrollView` for crisp native scrolling.
+struct CanvasWorkspaceView: NSViewRepresentable {
+    var appState: AppState
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = false
+        scrollView.borderType = .noBorder
+        scrollView.backgroundColor = NSColor(srgbRed: 207/255, green: 216/255, blue: 230/255, alpha: 1)
+        scrollView.drawsBackground = true
+
+        let docView = CanvasDocumentNSView(appState: appState)
+        scrollView.documentView = docView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        // Trigger observation of reactive canvas properties
+        _ = appState.canvasRevision
+        _ = appState.zoom
+        _ = appState.showGridlines
+        _ = appState.selectedTool
+        _ = appState.strokeSize
+        _ = appState.color2
+
+        if let docView = scrollView.documentView as? CanvasDocumentNSView {
+            docView.syncWithState()
+        }
+    }
+}
