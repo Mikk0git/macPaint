@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "MacPaint",
             path: "Sources/MacPaint"
+        ),
+        .testTarget(
+            name: "MacPaintTests",
+            dependencies: ["MacPaint"],
+            path: "Tests/MacPaintTests"
         )
     ]
 )

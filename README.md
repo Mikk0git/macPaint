@@ -1,5 +1,9 @@
 # MacPaint
 
+[![Platform: macOS 14+](https://img.shields.io/badge/platform-macOS%2014%2B-blue.svg)](#requirements)
+[![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-orange.svg)](#requirements)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 A native macOS clone of **Windows 10 MS Paint**, built in pure **Swift** (SwiftUI + AppKit + CoreGraphics) with zero external dependencies.
 
 > **Disclaimer:** Unofficial open-source clone inspired by Windows 10 MS Paint. Not affiliated with Microsoft or Apple.
@@ -24,14 +28,14 @@ A native macOS clone of **Windows 10 MS Paint**, built in pure **Swift** (SwiftU
   - 20 classic Windows 10 default colors, 10 custom slots, and classic **Edit Colors** dialog (48 basic colors, Hue/Sat spectrum, Luminance bar, RGB/HSL).
   - Crisp nearest-neighbor zoom, pinch-to-zoom, synchronized pixel **Rulers**, **Gridlines**, floating **Thumbnail** preview, and Full Screen.
 - **File I/O & macOS Integration**
-  - Open, Save, Save As (**PNG, JPEG, BMP, GIF, TIFF**), Recent pictures, Drag & Drop images onto the canvas, Finder *Open With*, Image **Properties** (incl. Black & White mode), **Print**, and unsaved changes prompt.
+  - Open, Save, Save As (**PNG, JPEG, BMP, GIF, TIFF**), Recent pictures, Drag & Drop images onto the canvas, Finder *Open With*, Image **Properties** (incl. Black & White mode), **Print**, custom `AppIcon.icns`, and unsaved changes prompt.
 
 ## Requirements
 
 - macOS 14.0 (Sonoma) or later
-- Swift toolchain (Xcode Command Line Tools or Xcode)
+- Swift 5.9+ toolchain (Xcode Command Line Tools or Xcode)
 
-## Build & Run
+## Build, Run & Test
 
 ```bash
 # Debug build & package into build/MacPaint.app
@@ -41,6 +45,24 @@ open build/MacPaint.app
 # Optimized release build
 ./scripts/build_app.sh release
 open build/MacPaint.app
+
+# Run unit tests
+swift test
+```
+
+## Project Structure
+
+```text
+MacPaint/
+├── Package.swift
+├── Sources/MacPaint/
+│   ├── App/        # MacPaintApp entry point, menus, shortcuts, AppState
+│   ├── Engine/     # BitmapCanvas, BrushEngine, ShapeRenderer, TransformEngine, HistoryManager
+│   ├── Models/     # PaintTypes, SelectionState, ShapeType
+│   └── Views/      # Ribbon, Win10Icons, CanvasNSView, Rulers, Thumbnail, StatusBar, Dialogs
+├── Tests/MacPaintTests/
+├── scripts/        # build_app.sh, generate_icon.swift
+└── .github/        # CI workflow & issue templates
 ```
 
 ## Keyboard Shortcuts
@@ -55,6 +77,10 @@ open build/MacPaint.app
 | Increase / Decrease Tool Size | `Cmd+]` / `Cmd+[` |
 | Zoom In / Out / 100% | `Cmd++` / `Cmd+-` / `Cmd+0` |
 | Rulers / Gridlines | `Cmd+R` / `Cmd+G` |
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## License
 
