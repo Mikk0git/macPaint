@@ -132,7 +132,167 @@ struct RibbonView: View {
 
     @ViewBuilder
     private var homeTabContent: some View {
-        // Tools section (2 rows x 3 cols)
+        // 1. Clipboard section (Paste, Cut, Copy)
+        RibbonSection(title: "Clipboard") {
+            HStack(spacing: 4) {
+                VStack(spacing: 0) {
+                    RibbonSelectableButton(isSelected: false, helpText: "Paste (Cmd+V)") {
+                        appState.pasteFromClipboard()
+                    } content: {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 20))
+                            .foregroundColor(Color(red: 180/255, green: 130/255, blue: 55/255))
+                            .frame(width: 44, height: 38)
+                    }
+
+                    Menu {
+                        Button("Paste") { appState.pasteFromClipboard() }
+                        Button("Paste from...") { appState.pasteFromFile() }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("Paste")
+                                .font(.system(size: 10))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7))
+                        }
+                        .frame(width: 44, height: 22)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    compactActionButton(
+                        symbol: "scissors",
+                        title: "Cut",
+                        enabled: appState.hasActiveSelection,
+                        help: "Cut selection (Cmd+X)"
+                    ) {
+                        appState.cutSelection()
+                    }
+                    compactActionButton(
+                        symbol: "doc.on.doc",
+                        title: "Copy",
+                        enabled: appState.hasActiveSelection,
+                        help: "Copy selection (Cmd+C)"
+                    ) {
+                        appState.copySelection()
+                    }
+                }
+            }
+            .padding(.top, 2)
+        }
+
+        // 2. Image section (Select, Crop, Resize, Rotate)
+        RibbonSection(title: "Image") {
+            HStack(spacing: 4) {
+                VStack(spacing: 0) {
+                    RibbonSelectableButton(
+                        isSelected: appState.selectedTool == .select,
+                        helpText: "Select"
+                    ) {
+                        appState.selectedTool = .select
+                    } content: {
+                        Image(systemName: appState.selectionMode == .rectangular ? "rectangle.dashed" : "lasso")
+                            .font(.system(size: 20))
+                            .frame(width: 46, height: 38)
+                    }
+
+                    Menu {
+                        Section("Selection shapes") {
+                            Button {
+                                appState.selectionMode = .rectangular
+                                appState.selectedTool = .select
+                            } label: {
+                                Label("Rectangular selection", systemImage: appState.selectionMode == .rectangular ? "checkmark" : "rectangle.dashed")
+                            }
+                            Button {
+                                appState.selectionMode = .freeForm
+                                appState.selectedTool = .select
+                            } label: {
+                                Label("Free-form selection", systemImage: appState.selectionMode == .freeForm ? "checkmark" : "lasso")
+                            }
+                        }
+                        Divider()
+                        Section("Selection options") {
+                            Button("Select all") { appState.selectAll() }
+                            Button("Invert selection") { appState.invertSelection() }
+                            Button("Delete") { appState.deleteSelection() }
+                                .disabled(!appState.hasActiveSelection)
+                            Divider()
+                            Button {
+                                appState.transparentSelection.toggle()
+                            } label: {
+                                HStack {
+                                    Text("Transparent selection")
+                                    if appState.transparentSelection {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("Select")
+                                .font(.system(size: 10))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7))
+                        }
+                        .frame(width: 46, height: 22)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    compactActionButton(
+                        symbol: "crop",
+                        title: "Crop",
+                        enabled: appState.hasActiveSelection,
+                        help: "Crop image to selection (Cmd+Shift+X)"
+                    ) {
+                        appState.cropToSelection()
+                    }
+                    compactActionButton(
+                        symbol: "arrow.up.left.and.down.right.magnifyingglass",
+                        title: "Resize",
+                        enabled: true,
+                        help: "Resize and skew (Cmd+W)"
+                    ) {
+                        appState.showResizeSkewSheet = true
+                    }
+
+                    Menu {
+                        Button("Rotate right 90°") { appState.applyRotate(.rotateRight90) }
+                        Button("Rotate left 90°") { appState.applyRotate(.rotateLeft90) }
+                        Button("Rotate 180°") { appState.applyRotate(.rotate180) }
+                        Divider()
+                        Button("Flip vertical") { appState.applyRotate(.flipVertical) }
+                        Button("Flip horizontal") { appState.applyRotate(.flipHorizontal) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "rotate.right")
+                                .font(.system(size: 11))
+                                .frame(width: 14)
+                            Text("Rotate")
+                                .font(.system(size: 10.5))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7))
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(height: 19)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+            }
+            .padding(.top, 2)
+        }
+
+        // 3. Tools section (2 rows x 3 cols)
         RibbonSection(title: "Tools") {
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
@@ -280,6 +440,22 @@ struct RibbonView: View {
             }
             .padding(.top, 2)
         }
+    }
+
+    private func compactActionButton(symbol: String, title: String, enabled: Bool, help: String, action: @escaping () -> Void) -> some View {
+        RibbonSelectableButton(isSelected: false, helpText: help, action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11))
+                    .frame(width: 14)
+                Text(title)
+                    .font(.system(size: 10.5))
+            }
+            .foregroundColor(enabled ? Win10Theme.primaryText : Color.gray.opacity(0.5))
+            .padding(.horizontal, 4)
+            .frame(height: 19, alignment: .leading)
+        }
+        .disabled(!enabled)
     }
 
     private func toolButton(_ tool: ToolType, symbol: String, tooltip: String) -> some View {

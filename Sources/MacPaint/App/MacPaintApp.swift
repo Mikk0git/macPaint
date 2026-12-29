@@ -48,6 +48,40 @@ struct MacPaintApp: App {
                     .disabled(!appState.canRedo)
             }
 
+            CommandGroup(replacing: .pasteboard) {
+                Button("Cut") { appState.cutSelection() }
+                    .keyboardShortcut("x", modifiers: .command)
+                    .disabled(!appState.hasActiveSelection)
+                Button("Copy") { appState.copySelection() }
+                    .keyboardShortcut("c", modifiers: .command)
+                    .disabled(!appState.hasActiveSelection)
+                Button("Paste") { appState.pasteFromClipboard() }
+                    .keyboardShortcut("v", modifiers: .command)
+                Button("Paste From...") { appState.pasteFromFile() }
+                Divider()
+                Button("Select All") { appState.selectAll() }
+                    .keyboardShortcut("a", modifiers: .command)
+                Button("Delete") { appState.deleteSelection() }
+                    .disabled(!appState.hasActiveSelection)
+            }
+
+            CommandMenu("Image") {
+                Button("Crop") { appState.cropToSelection() }
+                    .keyboardShortcut("x", modifiers: [.command, .shift])
+                    .disabled(!appState.hasActiveSelection)
+                Button("Resize and Skew...") { appState.showResizeSkewSheet = true }
+                    .keyboardShortcut("w", modifiers: .command)
+                Divider()
+                Button("Rotate Right 90°") { appState.applyRotate(.rotateRight90) }
+                Button("Rotate Left 90°") { appState.applyRotate(.rotateLeft90) }
+                Button("Rotate 180°") { appState.applyRotate(.rotate180) }
+                Button("Flip Vertical") { appState.applyRotate(.flipVertical) }
+                Button("Flip Horizontal") { appState.applyRotate(.flipHorizontal) }
+                Divider()
+                Button("Invert Colors") { appState.invertColors() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+            }
+
             CommandMenu("View") {
                 Button("Zoom In") { appState.zoomIn() }
                     .keyboardShortcut("+", modifiers: .command)

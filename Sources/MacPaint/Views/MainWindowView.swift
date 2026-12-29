@@ -14,5 +14,8 @@ struct MainWindowView: View {
         }
         .preferredColorScheme(.light)
         .navigationTitle(appState.windowTitle)
+        .sheet(isPresented: $appState.showResizeSkewSheet) {
+            ResizeSkewSheet(appState: appState)
+        }
     }
 }

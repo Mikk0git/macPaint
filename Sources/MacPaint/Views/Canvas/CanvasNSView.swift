@@ -2,14 +2,21 @@ import AppKit
 import SwiftUI
 
 /// Resize handle positions on the canvas perimeter.
-private enum ResizeHandle {
+private enum CanvasResizeHandle {
     case right
     case bottom
     case bottomRight
 }
 
+/// 8 resize handle positions on an active floating selection box.
+private enum SelectionHandle: CaseIterable {
+    case topLeft, top, topRight
+    case left, right
+    case bottomLeft, bottom, bottomRight
+}
+
 /// Flipped NSView inside an NSScrollView that renders the bitmap canvas, drop shadow,
-/// pixel gridlines, canvas resize handles, and handles low-latency mouse drawing.
+/// pixel gridlines, canvas resize handles, floating selection overlay, and handles low-latency mouse & keyboard events.
 final class CanvasDocumentNSView: NSView {
     let appState: AppState
 
@@ -28,8 +35,23 @@ final class CanvasDocumentNSView: NSView {
     private var hoverPixelPoint: (Int, Int)?
 
     // Canvas resize handle dragging state
-    private var activeResizeHandle: ResizeHandle?
-    private var previewResizeDimensions: (w: Int, h: Int)?
+    private var activeCanvasResizeHandle: CanvasResizeHandle?
+    private var previewCanvasResizeDimensions: (w: Int, h: Int)?
+
+    // Selection creation / manipulation state
+    private var isCreatingRectSelection = false
+    private var rectSelectionStart: CGPoint = .zero
+    private var rectSelectionCurrent: CGPoint = .zero
+    private var isCreatingFreeFormSelection = false
+    private var freeFormPoints: [CGPoint] = []
+
+    private var isDraggingSelection = false
+    private var selectionDragOriginMouse: CGPoint = .zero
+    private var selectionDragOriginRect: CGRect = .zero
+
+    private var activeSelectionHandle: SelectionHandle?
+    private var selectionResizeOriginMouse: CGPoint = .zero
+    private var selectionResizeOriginRect: CGRect = .zero
 
     // Previous tool for Color Picker auto-return (Win10 Paint behavior)
     private var toolBeforePicker: ToolType = .pencil
@@ -64,6 +86,16 @@ final class CanvasDocumentNSView: NSView {
             y: canvasOrigin.y,
             width: CGFloat(appState.canvas.width) * zoom,
             height: CGFloat(appState.canvas.height) * zoom
+        )
+    }
+
+    private func displayRect(forCanvasRect r: CGRect) -> CGRect {
+        let zoom = appState.zoom
+        return CGRect(
+            x: canvasOrigin.x + r.origin.x * zoom,
+            y: canvasOrigin.y + r.origin.y * zoom,
+            width: r.size.width * zoom,
+            height: r.size.height * zoom
         )
     }
 
@@ -109,28 +141,52 @@ final class CanvasDocumentNSView: NSView {
 
     // MARK: - Resize Handle Hit Testing
 
-    private func handleRects(for canvasRect: CGRect) -> [(ResizeHandle?, CGRect)] {
+    private func canvasHandleRects(for canvasRect: CGRect) -> [(CanvasResizeHandle?, CGRect)] {
         let s = handleSize
         let midX = canvasRect.midX - s / 2
         let midY = canvasRect.midY - s / 2
         return [
-            // Inactive handles (visual parity with Windows 10 Paint)
             (nil, CGRect(x: canvasRect.minX - s, y: canvasRect.minY - s, width: s, height: s)),
             (nil, CGRect(x: midX, y: canvasRect.minY - s, width: s, height: s)),
             (nil, CGRect(x: canvasRect.maxX, y: canvasRect.minY - s, width: s, height: s)),
             (nil, CGRect(x: canvasRect.minX - s, y: midY, width: s, height: s)),
             (nil, CGRect(x: canvasRect.minX - s, y: canvasRect.maxY, width: s, height: s)),
-            // Active handles
             (.right, CGRect(x: canvasRect.maxX, y: midY, width: s, height: s)),
             (.bottom, CGRect(x: midX, y: canvasRect.maxY, width: s, height: s)),
             (.bottomRight, CGRect(x: canvasRect.maxX, y: canvasRect.maxY, width: s, height: s)),
         ]
     }
 
-    private func hitTestResizeHandle(at point: CGPoint) -> ResizeHandle? {
+    private func hitTestCanvasResizeHandle(at point: CGPoint) -> CanvasResizeHandle? {
         let rect = canvasDisplayRect()
-        for (handle, hRect) in handleRects(for: rect) {
+        for (handle, hRect) in canvasHandleRects(for: rect) {
             if let handle, hRect.insetBy(dx: -3, dy: -3).contains(point) {
+                return handle
+            }
+        }
+        return nil
+    }
+
+    private func selectionHandleRects(for selDisplayRect: CGRect) -> [(SelectionHandle, CGRect)] {
+        let s: CGFloat = 5
+        let hs = s / 2
+        return [
+            (.topLeft, CGRect(x: selDisplayRect.minX - hs, y: selDisplayRect.minY - hs, width: s, height: s)),
+            (.top, CGRect(x: selDisplayRect.midX - hs, y: selDisplayRect.minY - hs, width: s, height: s)),
+            (.topRight, CGRect(x: selDisplayRect.maxX - hs, y: selDisplayRect.minY - hs, width: s, height: s)),
+            (.left, CGRect(x: selDisplayRect.minX - hs, y: selDisplayRect.midY - hs, width: s, height: s)),
+            (.right, CGRect(x: selDisplayRect.maxX - hs, y: selDisplayRect.midY - hs, width: s, height: s)),
+            (.bottomLeft, CGRect(x: selDisplayRect.minX - hs, y: selDisplayRect.maxY - hs, width: s, height: s)),
+            (.bottom, CGRect(x: selDisplayRect.midX - hs, y: selDisplayRect.maxY - hs, width: s, height: s)),
+            (.bottomRight, CGRect(x: selDisplayRect.maxX - hs, y: selDisplayRect.maxY - hs, width: s, height: s)),
+        ]
+    }
+
+    private func hitTestSelectionHandle(at point: CGPoint) -> SelectionHandle? {
+        guard let sel = appState.floatingSelection else { return nil }
+        let selDisplay = displayRect(forCanvasRect: sel.rect)
+        for (handle, hRect) in selectionHandleRects(for: selDisplay) {
+            if hRect.insetBy(dx: -4, dy: -4).contains(point) {
                 return handle
             }
         }
@@ -159,16 +215,22 @@ final class CanvasDocumentNSView: NSView {
         ctx.fill(canvasRect)
         ctx.restoreGState()
 
-        // Crisp bitmap rendering (nearest-neighbor, no blurring when zoomed in)
+        // Crisp bitmap rendering (nearest-neighbor)
         if let cgImage = cachedImage ?? appState.canvas.makeCGImage() {
             cachedImage = cgImage
             ctx.saveGState()
             ctx.interpolationQuality = .none
-            // Because NSView is flipped, unflip locally for CGContext.draw(_:in:)
             ctx.translateBy(x: canvasRect.minX, y: canvasRect.maxY)
             ctx.scaleBy(x: 1, y: -1)
             ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: canvasRect.width, height: canvasRect.height))
             ctx.restoreGState()
+        }
+
+        // Floating selection pixels (clipped to canvas bounds)
+        if let sel = appState.floatingSelection {
+            if sel.isLifted {
+                drawFloatingSelectionPixels(sel, in: ctx, canvasRect: canvasRect)
+            }
         }
 
         // Optional pixel gridlines when zoomed in >= 200%
@@ -176,11 +238,28 @@ final class CanvasDocumentNSView: NSView {
             drawGridlines(in: ctx, canvasRect: canvasRect)
         }
 
+        // Floating selection dashed frame & 8 resize handles
+        if let sel = appState.floatingSelection {
+            drawSelectionOverlay(for: sel.rect, in: ctx)
+        }
+
+        // Live marquee when dragging a new rectangular selection
+        if isCreatingRectSelection {
+            let r = normalizedRect(from: rectSelectionStart, to: rectSelectionCurrent)
+            let disp = displayRect(forCanvasRect: r)
+            drawDashedBox(disp, in: ctx)
+        }
+
+        // Live lasso when dragging a new free-form selection
+        if isCreatingFreeFormSelection && freeFormPoints.count >= 2 {
+            drawFreeFormPreview(in: ctx)
+        }
+
         // Canvas resize handles
-        drawResizeHandles(in: ctx, canvasRect: canvasRect)
+        drawCanvasResizeHandles(in: ctx, canvasRect: canvasRect)
 
         // Eraser square cursor preview on hover
-        if appState.selectedTool == .eraser, let hp = hoverPixelPoint, isInsideCanvas(hp), activeResizeHandle == nil {
+        if appState.selectedTool == .eraser, let hp = hoverPixelPoint, isInsideCanvas(hp), activeCanvasResizeHandle == nil {
             let eSize = appState.strokeSize.eraserSize
             let half = eSize / 2
             let zoom = appState.zoom
@@ -200,7 +279,7 @@ final class CanvasDocumentNSView: NSView {
         }
 
         // Live dashed preview rectangle when dragging a canvas resize handle
-        if let preview = previewResizeDimensions {
+        if let preview = previewCanvasResizeDimensions {
             let zoom = appState.zoom
             let previewRect = CGRect(
                 x: canvasOrigin.x,
@@ -215,6 +294,90 @@ final class CanvasDocumentNSView: NSView {
             ctx.stroke(previewRect.insetBy(dx: 0.5, dy: 0.5))
             ctx.restoreGState()
         }
+    }
+
+    private func drawFloatingSelectionPixels(_ sel: FloatingSelection, in ctx: CGContext, canvasRect: CGRect) {
+        let rendered = sel.renderedBuffer()
+        var displayPixels = rendered.pixels
+        let keyColor: RGBAColor? = appState.transparentSelection ? appState.color2 : nil
+
+        if rendered.mask != nil || keyColor != nil {
+            let count = rendered.width * rendered.height
+            displayPixels.withUnsafeMutableBufferPointer { buf in
+                for i in 0..<count {
+                    let idx = i * 4
+                    let maskedOut = rendered.mask != nil && rendered.mask![i] == 0
+                    let keyedOut = keyColor != nil &&
+                        buf[idx] == keyColor!.r &&
+                        buf[idx + 1] == keyColor!.g &&
+                        buf[idx + 2] == keyColor!.b
+                    if maskedOut || keyedOut {
+                        buf[idx] = 0
+                        buf[idx + 1] = 0
+                        buf[idx + 2] = 0
+                        buf[idx + 3] = 0
+                    }
+                }
+            }
+        }
+
+        guard let img = TransformEngine.makeCGImage(pixels: displayPixels, width: rendered.width, height: rendered.height) else {
+            return
+        }
+
+        let selDisp = displayRect(forCanvasRect: sel.rect)
+        ctx.saveGState()
+        ctx.clip(to: canvasRect)
+        ctx.interpolationQuality = .none
+        ctx.translateBy(x: selDisp.minX, y: selDisp.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: selDisp.width, height: selDisp.height))
+        ctx.restoreGState()
+    }
+
+    private func drawDashedBox(_ rect: CGRect, in ctx: CGContext) {
+        let r = rect.insetBy(dx: 0.5, dy: 0.5)
+        ctx.saveGState()
+        // White backing
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setLineWidth(1)
+        ctx.stroke(r)
+        // Windows 10 Paint blue dashes
+        ctx.setStrokeColor(NSColor(srgbRed: 0.15, green: 0.55, blue: 0.90, alpha: 1).cgColor)
+        ctx.setLineWidth(1)
+        ctx.setLineDash(phase: 0, lengths: [4, 4])
+        ctx.stroke(r)
+        ctx.restoreGState()
+    }
+
+    private func drawSelectionOverlay(for canvasSelRect: CGRect, in ctx: CGContext) {
+        let disp = displayRect(forCanvasRect: canvasSelRect)
+        drawDashedBox(disp, in: ctx)
+
+        for (_, hRect) in selectionHandleRects(for: disp) {
+            ctx.saveGState()
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(hRect)
+            ctx.setStrokeColor(NSColor(srgbRed: 0.15, green: 0.45, blue: 0.78, alpha: 1).cgColor)
+            ctx.setLineWidth(1)
+            ctx.stroke(hRect.insetBy(dx: 0.5, dy: 0.5))
+            ctx.restoreGState()
+        }
+    }
+
+    private func drawFreeFormPreview(in ctx: CGContext) {
+        let zoom = appState.zoom
+        ctx.saveGState()
+        ctx.setStrokeColor(NSColor(srgbRed: 0.15, green: 0.55, blue: 0.90, alpha: 1).cgColor)
+        ctx.setLineWidth(1)
+        ctx.setLineDash(phase: 0, lengths: [4, 3])
+        ctx.beginPath()
+        for (i, pt) in freeFormPoints.enumerated() {
+            let vp = CGPoint(x: canvasOrigin.x + pt.x * zoom, y: canvasOrigin.y + pt.y * zoom)
+            if i == 0 { ctx.move(to: vp) } else { ctx.addLine(to: vp) }
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
     private func drawGridlines(in ctx: CGContext, canvasRect: CGRect) {
@@ -240,8 +403,8 @@ final class CanvasDocumentNSView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawResizeHandles(in ctx: CGContext, canvasRect: CGRect) {
-        for (handle, hRect) in handleRects(for: canvasRect) {
+    private func drawCanvasResizeHandles(in ctx: CGContext, canvasRect: CGRect) {
+        for (handle, hRect) in canvasHandleRects(for: canvasRect) {
             ctx.saveGState()
             if handle != nil {
                 ctx.setFillColor(NSColor.white.cgColor)
@@ -258,6 +421,43 @@ final class CanvasDocumentNSView: NSView {
             }
             ctx.restoreGState()
         }
+    }
+
+    // MARK: - Keyboard Events
+
+    override func keyDown(with event: NSEvent) {
+        if appState.floatingSelection != nil {
+            let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+            switch event.keyCode {
+            case 51, 117: // Backspace / Forward Delete
+                appState.deleteSelection()
+                syncWithState()
+                return
+            case 53, 36, 76: // Escape / Return / Enter
+                appState.commitSelection()
+                syncWithState()
+                return
+            case 123: // Left
+                appState.nudgeSelection(dx: -step, dy: 0)
+                needsDisplay = true
+                return
+            case 124: // Right
+                appState.nudgeSelection(dx: step, dy: 0)
+                needsDisplay = true
+                return
+            case 125: // Down
+                appState.nudgeSelection(dx: 0, dy: step)
+                needsDisplay = true
+                return
+            case 126: // Up
+                appState.nudgeSelection(dx: 0, dy: -step)
+                needsDisplay = true
+                return
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
     }
 
     // MARK: - Mouse Events
@@ -277,7 +477,23 @@ final class CanvasDocumentNSView: NSView {
     }
 
     private func updateCursorAndStatus(at viewPoint: CGPoint) {
-        if let handle = hitTestResizeHandle(at: viewPoint) {
+        if let selHandle = hitTestSelectionHandle(at: viewPoint) {
+            switch selHandle {
+            case .left, .right: NSCursor.resizeLeftRight.set()
+            case .top, .bottom: NSCursor.resizeUpDown.set()
+            default: NSCursor.crosshair.set()
+            }
+            return
+        }
+
+        if let sel = appState.floatingSelection, displayRect(forCanvasRect: sel.rect).contains(viewPoint) {
+            NSCursor.openHand.set()
+            let px = pixelPoint(for: viewPoint)
+            appState.cursorPosition = isInsideCanvas(px) ? px : nil
+            return
+        }
+
+        if let handle = hitTestCanvasResizeHandle(at: viewPoint) {
             switch handle {
             case .right: NSCursor.resizeLeftRight.set()
             case .bottom: NSCursor.resizeUpDown.set()
@@ -334,18 +550,42 @@ final class CanvasDocumentNSView: NSView {
     private func handlePointerDown(with event: NSEvent, isRightButton: Bool) {
         window?.makeFirstResponder(self)
         let viewPt = convert(event.locationInWindow, from: nil)
+        let cgPt = canvasCGPoint(for: viewPt)
 
-        // Check canvas resize handles first (left button only)
-        if !isRightButton, let handle = hitTestResizeHandle(at: viewPt) {
-            activeResizeHandle = handle
-            previewResizeDimensions = (appState.canvas.width, appState.canvas.height)
-            appState.activeDragSize = previewResizeDimensions
+        // 1. Active selection handle or move hit test (left button)
+        if !isRightButton, let sel = appState.floatingSelection {
+            if let selHandle = hitTestSelectionHandle(at: viewPt) {
+                appState.ensureSelectionLifted()
+                activeSelectionHandle = selHandle
+                selectionResizeOriginMouse = cgPt
+                selectionResizeOriginRect = appState.floatingSelection?.rect ?? sel.rect
+                needsDisplay = true
+                return
+            }
+            if displayRect(forCanvasRect: sel.rect).contains(viewPt) {
+                appState.ensureSelectionLifted()
+                isDraggingSelection = true
+                selectionDragOriginMouse = cgPt
+                selectionDragOriginRect = appState.floatingSelection?.rect ?? sel.rect
+                NSCursor.closedHand.set()
+                needsDisplay = true
+                return
+            }
+            // Clicked outside floating selection -> commit it!
+            appState.commitSelection()
+            refreshBitmapAndRedraw()
+        }
+
+        // 2. Canvas resize handles (left button only)
+        if !isRightButton, let handle = hitTestCanvasResizeHandle(at: viewPt) {
+            activeCanvasResizeHandle = handle
+            previewCanvasResizeDimensions = (appState.canvas.width, appState.canvas.height)
+            appState.activeDragSize = previewCanvasResizeDimensions
             needsDisplay = true
             return
         }
 
         let px = pixelPoint(for: viewPt)
-        let cgPt = canvasCGPoint(for: viewPt)
         guard isInsideCanvas(px) else { return }
 
         if appState.selectedTool != .colorPicker {
@@ -353,6 +593,19 @@ final class CanvasDocumentNSView: NSView {
         }
 
         switch appState.selectedTool {
+        case .select:
+            guard !isRightButton else { return }
+            if appState.selectionMode == .rectangular {
+                isCreatingRectSelection = true
+                rectSelectionStart = CGPoint(x: floor(cgPt.x), y: floor(cgPt.y))
+                rectSelectionCurrent = rectSelectionStart
+                appState.activeDragSize = (0, 0)
+            } else {
+                isCreatingFreeFormSelection = true
+                freeFormPoints = [cgPt]
+            }
+            needsDisplay = true
+
         case .magnifier:
             if isRightButton {
                 appState.zoomOut()
@@ -390,7 +643,6 @@ final class CanvasDocumentNSView: NSView {
         case .eraser:
             appState.beginCanvasMutation()
             isDrawing = true
-            // Eraser always erases to Color 2 in Windows 10 Paint
             activeStrokeColor = appState.color2
             lastPixelPoint = px
             appState.canvas.stampSquare(centerX: px.0, centerY: px.1, size: appState.strokeSize.eraserSize, color: activeStrokeColor)
@@ -407,16 +659,88 @@ final class CanvasDocumentNSView: NSView {
             appState.notifyCanvasMutated()
             refreshBitmapAndRedraw()
 
-        case .text, .select:
-            // Coming in Phase 3 & 4
+        case .text:
             break
         }
     }
 
     private func handlePointerDragged(with event: NSEvent) {
         let viewPt = convert(event.locationInWindow, from: nil)
+        let cgPt = canvasCGPoint(for: viewPt)
 
-        if let handle = activeResizeHandle {
+        // Selection handle resize
+        if let selHandle = activeSelectionHandle, var sel = appState.floatingSelection {
+            let dx = round(cgPt.x - selectionResizeOriginMouse.x)
+            let dy = round(cgPt.y - selectionResizeOriginMouse.y)
+            var r = selectionResizeOriginRect
+
+            switch selHandle {
+            case .topLeft:
+                let newMinX = min(r.maxX - 1, r.minX + dx)
+                let newMinY = min(r.maxY - 1, r.minY + dy)
+                r = CGRect(x: newMinX, y: newMinY, width: r.maxX - newMinX, height: r.maxY - newMinY)
+            case .top:
+                let newMinY = min(r.maxY - 1, r.minY + dy)
+                r = CGRect(x: r.minX, y: newMinY, width: r.width, height: r.maxY - newMinY)
+            case .topRight:
+                let newMaxX = max(r.minX + 1, r.maxX + dx)
+                let newMinY = min(r.maxY - 1, r.minY + dy)
+                r = CGRect(x: r.minX, y: newMinY, width: newMaxX - r.minX, height: r.maxY - newMinY)
+            case .left:
+                let newMinX = min(r.maxX - 1, r.minX + dx)
+                r = CGRect(x: newMinX, y: r.minY, width: r.maxX - newMinX, height: r.height)
+            case .right:
+                r.size.width = max(1, r.width + dx)
+            case .bottomLeft:
+                let newMinX = min(r.maxX - 1, r.minX + dx)
+                let newMaxY = max(r.minY + 1, r.maxY + dy)
+                r = CGRect(x: newMinX, y: r.minY, width: r.maxX - newMinX, height: newMaxY - r.minY)
+            case .bottom:
+                r.size.height = max(1, r.height + dy)
+            case .bottomRight:
+                r.size.width = max(1, r.width + dx)
+                r.size.height = max(1, r.height + dy)
+            }
+
+            sel.rect = r
+            appState.floatingSelection = sel
+            appState.activeDragSize = (Int(round(r.width)), Int(round(r.height)))
+            needsDisplay = true
+            return
+        }
+
+        // Selection move
+        if isDraggingSelection, var sel = appState.floatingSelection {
+            let dx = round(cgPt.x - selectionDragOriginMouse.x)
+            let dy = round(cgPt.y - selectionDragOriginMouse.y)
+            sel.rect.origin = CGPoint(x: selectionDragOriginRect.origin.x + dx, y: selectionDragOriginRect.origin.y + dy)
+            appState.floatingSelection = sel
+            needsDisplay = true
+            return
+        }
+
+        // Rectangular selection creation
+        if isCreatingRectSelection {
+            let clampedX = max(0, min(CGFloat(appState.canvas.width), round(cgPt.x)))
+            let clampedY = max(0, min(CGFloat(appState.canvas.height), round(cgPt.y)))
+            rectSelectionCurrent = CGPoint(x: clampedX, y: clampedY)
+            let r = normalizedRect(from: rectSelectionStart, to: rectSelectionCurrent)
+            appState.activeDragSize = (Int(r.width), Int(r.height))
+            needsDisplay = true
+            return
+        }
+
+        // Free-form selection creation
+        if isCreatingFreeFormSelection {
+            let clampedX = max(0, min(CGFloat(appState.canvas.width), cgPt.x))
+            let clampedY = max(0, min(CGFloat(appState.canvas.height), cgPt.y))
+            freeFormPoints.append(CGPoint(x: clampedX, y: clampedY))
+            needsDisplay = true
+            return
+        }
+
+        // Canvas resize handle drag
+        if let handle = activeCanvasResizeHandle {
             let px = pixelPoint(for: viewPt)
             var newW = appState.canvas.width
             var newH = appState.canvas.height
@@ -429,7 +753,7 @@ final class CanvasDocumentNSView: NSView {
                 newW = max(1, px.0)
                 newH = max(1, px.1)
             }
-            previewResizeDimensions = (newW, newH)
+            previewCanvasResizeDimensions = (newW, newH)
             appState.activeDragSize = (newW, newH)
             needsDisplay = true
             return
@@ -437,7 +761,6 @@ final class CanvasDocumentNSView: NSView {
 
         guard isDrawing else { return }
         let px = pixelPoint(for: viewPt)
-        let cgPt = canvasCGPoint(for: viewPt)
         appState.cursorPosition = isInsideCanvas(px) ? px : nil
         hoverPixelPoint = px
 
@@ -470,9 +793,45 @@ final class CanvasDocumentNSView: NSView {
     }
 
     private func handlePointerUp() {
-        if activeResizeHandle != nil, let preview = previewResizeDimensions {
-            activeResizeHandle = nil
-            previewResizeDimensions = nil
+        if activeSelectionHandle != nil {
+            activeSelectionHandle = nil
+            needsDisplay = true
+            return
+        }
+
+        if isDraggingSelection {
+            isDraggingSelection = false
+            NSCursor.openHand.set()
+            needsDisplay = true
+            return
+        }
+
+        if isCreatingRectSelection {
+            isCreatingRectSelection = false
+            let r = normalizedRect(from: rectSelectionStart, to: rectSelectionCurrent)
+            if r.width >= 2 && r.height >= 2 {
+                appState.createRectangularSelection(rect: r)
+            } else {
+                appState.activeDragSize = nil
+            }
+            needsDisplay = true
+            return
+        }
+
+        if isCreatingFreeFormSelection {
+            isCreatingFreeFormSelection = false
+            let pts = freeFormPoints
+            freeFormPoints = []
+            if pts.count >= 3 {
+                appState.createFreeFormSelection(points: pts)
+            }
+            needsDisplay = true
+            return
+        }
+
+        if activeCanvasResizeHandle != nil, let preview = previewCanvasResizeDimensions {
+            activeCanvasResizeHandle = nil
+            previewCanvasResizeDimensions = nil
             appState.activeDragSize = nil
             appState.resizeCanvas(width: preview.w, height: preview.h)
             syncWithState()
@@ -482,6 +841,15 @@ final class CanvasDocumentNSView: NSView {
         isDrawing = false
         lastPixelPoint = nil
         lastCGPoint = nil
+    }
+
+    private func normalizedRect(from a: CGPoint, to b: CGPoint) -> CGRect {
+        CGRect(
+            x: min(a.x, b.x),
+            y: min(a.y, b.y),
+            width: abs(b.x - a.x),
+            height: abs(b.y - a.y)
+        )
     }
 
     private func refreshBitmapAndRedraw() {

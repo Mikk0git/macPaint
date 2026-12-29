@@ -23,9 +23,21 @@ final class AppState {
 
     // Ribbon & Tools
     var selectedTab: RibbonTab = .home
-    var selectedTool: ToolType = .pencil
+    var selectedTool: ToolType = .pencil {
+        didSet {
+            if oldValue == .select && selectedTool != .select {
+                commitSelection()
+            }
+        }
+    }
     var selectedBrush: BrushType = .brush
     var strokeSize: StrokeSize = .medium
+
+    // Selection & Dialogs
+    var selectionMode: SelectionMode = .rectangular
+    var transparentSelection: Bool = false
+    var floatingSelection: FloatingSelection? = nil
+    var showResizeSkewSheet: Bool = false
 
     // Colors
     var activeColorSlot: ActiveColorSlot = .color1
@@ -70,6 +82,10 @@ final class AppState {
         Int(round(zoom * 100))
     }
 
+    var hasActiveSelection: Bool {
+        floatingSelection != nil
+    }
+
     func selectPaletteColor(_ color: RGBAColor) {
         switch activeColorSlot {
         case .color1: color1 = color
@@ -97,6 +113,8 @@ final class AppState {
     }
 
     func undo() {
+        floatingSelection = nil
+        activeDragSize = nil
         guard let previous = history.undo(current: canvas.snapshot()) else { return }
         canvas.restore(from: previous)
         canvasWidth = canvas.width
@@ -107,6 +125,8 @@ final class AppState {
     }
 
     func redo() {
+        floatingSelection = nil
+        activeDragSize = nil
         guard let next = history.redo(current: canvas.snapshot()) else { return }
         canvas.restore(from: next)
         canvasWidth = canvas.width
@@ -138,6 +158,7 @@ final class AppState {
     }
 
     func resizeCanvas(width: Int, height: Int) {
+        commitSelection()
         let clampedW = max(1, min(8192, width))
         let clampedH = max(1, min(8192, height))
         guard clampedW != canvas.width || clampedH != canvas.height else { return }
@@ -146,9 +167,391 @@ final class AppState {
         notifyCanvasMutated()
     }
 
+    // MARK: - Selection Lifecycle
+
+    func createRectangularSelection(rect: CGRect) {
+        commitSelection()
+        let clamped = rect.intersection(CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height))
+        let x = Int(floor(clamped.minX))
+        let y = Int(floor(clamped.minY))
+        let w = Int(ceil(clamped.maxX)) - x
+        let h = Int(ceil(clamped.maxY)) - y
+        guard w >= 1, h >= 1 else { return }
+
+        let pixels = canvas.extractRegion(x: x, y: y, width: w, height: h)
+        floatingSelection = FloatingSelection(
+            sourceWidth: w,
+            sourceHeight: h,
+            sourcePixels: pixels,
+            sourceMask: nil,
+            rect: CGRect(x: x, y: y, width: w, height: h),
+            isLifted: false
+        )
+        activeDragSize = (w, h)
+        canvasRevision &+= 1
+    }
+
+    func createFreeFormSelection(points: [CGPoint]) {
+        commitSelection()
+        guard points.count >= 3 else { return }
+        var minX = CGFloat.infinity, minY = CGFloat.infinity
+        var maxX = -CGFloat.infinity, maxY = -CGFloat.infinity
+        for p in points {
+            minX = min(minX, p.x)
+            minY = min(minY, p.y)
+            maxX = max(maxX, p.x)
+            maxY = max(maxY, p.y)
+        }
+        let rawRect = CGRect(x: floor(minX), y: floor(minY), width: ceil(maxX - floor(minX)), height: ceil(maxY - floor(minY)))
+        let clamped = rawRect.intersection(CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height))
+        let x = Int(floor(clamped.minX))
+        let y = Int(floor(clamped.minY))
+        let w = Int(ceil(clamped.maxX)) - x
+        let h = Int(ceil(clamped.maxY)) - y
+        guard w >= 1, h >= 1 else { return }
+
+        let localPoints = points.map { CGPoint(x: $0.x - CGFloat(x), y: $0.y - CGFloat(y)) }
+        let mask = TransformEngine.rasterizePolygonMask(points: localPoints, width: w, height: h)
+        guard mask.contains(where: { $0 > 0 }) else { return }
+
+        let pixels = canvas.extractRegion(x: x, y: y, width: w, height: h)
+        floatingSelection = FloatingSelection(
+            sourceWidth: w,
+            sourceHeight: h,
+            sourcePixels: pixels,
+            sourceMask: mask,
+            rect: CGRect(x: x, y: y, width: w, height: h),
+            isLifted: false
+        )
+        activeDragSize = (w, h)
+        canvasRevision &+= 1
+    }
+
+    /// Lifts an unlifted selection off the canvas (recording an undo snapshot and filling the hole with Color 2).
+    func ensureSelectionLifted() {
+        guard var sel = floatingSelection, !sel.isLifted else { return }
+        beginCanvasMutation()
+        let (x, y, w, h) = sel.intRect
+        canvas.clearRegion(x: x, y: y, width: w, height: h, mask: sel.sourceMask, fillColor: color2)
+        sel.isLifted = true
+        floatingSelection = sel
+        notifyCanvasMutated()
+    }
+
+    /// Stamps the floating selection back onto the bitmap canvas and clears selection state.
+    func commitSelection() {
+        guard let sel = floatingSelection else { return }
+        if sel.isLifted {
+            let (destX, destY, _, _) = sel.intRect
+            let rendered = sel.renderedBuffer()
+            let keyColor: RGBAColor? = transparentSelection ? color2 : nil
+            canvas.blit(
+                pixels: rendered.pixels,
+                width: rendered.width,
+                height: rendered.height,
+                mask: rendered.mask,
+                toX: destX,
+                toY: destY,
+                transparentColor: keyColor
+            )
+            notifyCanvasMutated()
+        } else {
+            canvasRevision &+= 1
+        }
+        floatingSelection = nil
+        activeDragSize = nil
+    }
+
+    func selectAll() {
+        selectedTool = .select
+        createRectangularSelection(rect: CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height))
+    }
+
+    func invertSelection() {
+        guard let sel = floatingSelection else {
+            selectAll()
+            return
+        }
+        // Build inverted mask over the entire canvas
+        let cw = canvas.width
+        let ch = canvas.height
+        let (sx, sy, sw, sh) = sel.intRect
+        let rendered = sel.renderedBuffer()
+
+        // Commit if lifted before re-selecting inverted region
+        if sel.isLifted {
+            commitSelection()
+        } else {
+            floatingSelection = nil
+        }
+
+        var invMask = [UInt8](repeating: 255, count: cw * ch)
+        for ry in 0..<sh {
+            let cy = sy + ry
+            guard cy >= 0 && cy < ch else { continue }
+            for rx in 0..<sw {
+                let cx = sx + rx
+                guard cx >= 0 && cx < cw else { continue }
+                let wasSelected = rendered.mask == nil || rendered.mask![ry * sw + rx] > 0
+                if wasSelected {
+                    invMask[cy * cw + cx] = 0
+                }
+            }
+        }
+
+        guard invMask.contains(where: { $0 > 0 }) else {
+            activeDragSize = nil
+            canvasRevision &+= 1
+            return
+        }
+
+        floatingSelection = FloatingSelection(
+            sourceWidth: cw,
+            sourceHeight: ch,
+            sourcePixels: canvas.pixels,
+            sourceMask: invMask,
+            rect: CGRect(x: 0, y: 0, width: cw, height: ch),
+            isLifted: false
+        )
+        activeDragSize = (cw, ch)
+        canvasRevision &+= 1
+    }
+
+    func deleteSelection() {
+        guard let sel = floatingSelection else { return }
+        if !sel.isLifted {
+            beginCanvasMutation()
+            let (x, y, w, h) = sel.intRect
+            canvas.clearRegion(x: x, y: y, width: w, height: h, mask: sel.sourceMask, fillColor: color2)
+        }
+        floatingSelection = nil
+        activeDragSize = nil
+        notifyCanvasMutated()
+    }
+
+    func nudgeSelection(dx: CGFloat, dy: CGFloat) {
+        guard floatingSelection != nil else { return }
+        ensureSelectionLifted()
+        floatingSelection?.rect.origin.x += dx
+        floatingSelection?.rect.origin.y += dy
+        canvasRevision &+= 1
+    }
+
+    // MARK: - Clipboard (Copy / Cut / Paste / Paste from)
+
+    func copySelection() {
+        guard let sel = floatingSelection else { return }
+        let rendered = sel.renderedBuffer()
+        var copyPixels = rendered.pixels
+        // Fill non-masked areas with Color 2 for clipboard export
+        if let mask = rendered.mask {
+            for i in 0..<(rendered.width * rendered.height) where mask[i] == 0 {
+                let idx = i * 4
+                copyPixels[idx] = color2.r
+                copyPixels[idx + 1] = color2.g
+                copyPixels[idx + 2] = color2.b
+                copyPixels[idx + 3] = 255
+            }
+        }
+        guard let cgImage = TransformEngine.makeCGImage(pixels: copyPixels, width: rendered.width, height: rendered.height) else {
+            return
+        }
+        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: rendered.width, height: rendered.height))
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([nsImage])
+    }
+
+    func cutSelection() {
+        guard floatingSelection != nil else { return }
+        copySelection()
+        deleteSelection()
+    }
+
+    func pasteFromClipboard() {
+        let pb = NSPasteboard.general
+        var cgImage: CGImage?
+        if let images = pb.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
+           let first = images.first {
+            cgImage = first.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+        guard let image = cgImage,
+              let extracted = TransformEngine.extractPixels(from: image) else {
+            return
+        }
+        pasteImageBuffer(width: extracted.width, height: extracted.height, pixels: extracted.pixels)
+    }
+
+    func pasteFromFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .bmp, .gif, .tiff]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.title = "Paste From"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let extracted = TransformEngine.extractPixels(from: cgImage) else {
+            return
+        }
+        pasteImageBuffer(width: extracted.width, height: extracted.height, pixels: extracted.pixels)
+    }
+
+    private func pasteImageBuffer(width w: Int, height h: Int, pixels: [UInt8]) {
+        commitSelection()
+        selectedTool = .select
+        beginCanvasMutation()
+
+        // Windows 10 Paint automatically expands the canvas if pasted image is larger
+        if w > canvas.width || h > canvas.height {
+            canvas.resizeCanvas(
+                newWidth: max(canvas.width, w),
+                newHeight: max(canvas.height, h),
+                fillColor: color2
+            )
+        }
+
+        floatingSelection = FloatingSelection(
+            sourceWidth: w,
+            sourceHeight: h,
+            sourcePixels: pixels,
+            sourceMask: nil,
+            rect: CGRect(x: 0, y: 0, width: w, height: h),
+            isLifted: true
+        )
+        activeDragSize = (w, h)
+        notifyCanvasMutated()
+    }
+
+    // MARK: - Image Transforms (Crop, Resize & Skew, Rotate/Flip, Invert Colors)
+
+    func cropToSelection() {
+        guard let sel = floatingSelection else { return }
+        let rendered = sel.renderedBuffer()
+        var outPixels = rendered.pixels
+        if let mask = rendered.mask {
+            for i in 0..<(rendered.width * rendered.height) where mask[i] == 0 {
+                let idx = i * 4
+                outPixels[idx] = color2.r
+                outPixels[idx + 1] = color2.g
+                outPixels[idx + 2] = color2.b
+                outPixels[idx + 3] = 255
+            }
+        }
+        if !sel.isLifted {
+            beginCanvasMutation()
+        }
+        floatingSelection = nil
+        activeDragSize = nil
+        canvas.replaceContents(width: rendered.width, height: rendered.height, pixels: outPixels)
+        notifyCanvasMutated()
+    }
+
+    func applyResizeAndSkew(newWidth: Int, newHeight: Int, skewHorizontal: Double, skewVertical: Double) {
+        if floatingSelection != nil {
+            ensureSelectionLifted()
+            guard var sel = floatingSelection else { return }
+            let rendered = sel.renderedBuffer()
+            let resized = TransformEngine.resizeBuffer(
+                pixels: rendered.pixels,
+                width: rendered.width,
+                height: rendered.height,
+                newWidth: newWidth,
+                newHeight: newHeight
+            )
+            let skewed = TransformEngine.skewBuffer(
+                pixels: resized,
+                width: newWidth,
+                height: newHeight,
+                horizontalDegrees: skewHorizontal,
+                verticalDegrees: skewVertical,
+                fillColor: color2
+            )
+            sel.sourceWidth = skewed.width
+            sel.sourceHeight = skewed.height
+            sel.sourcePixels = skewed.pixels
+            sel.sourceMask = nil
+            sel.rect.size = CGSize(width: skewed.width, height: skewed.height)
+            floatingSelection = sel
+            activeDragSize = (skewed.width, skewed.height)
+            notifyCanvasMutated()
+        } else {
+            beginCanvasMutation()
+            let resized = TransformEngine.resizeBuffer(
+                pixels: canvas.pixels,
+                width: canvas.width,
+                height: canvas.height,
+                newWidth: newWidth,
+                newHeight: newHeight
+            )
+            let skewed = TransformEngine.skewBuffer(
+                pixels: resized,
+                width: newWidth,
+                height: newHeight,
+                horizontalDegrees: skewHorizontal,
+                verticalDegrees: skewVertical,
+                fillColor: color2
+            )
+            canvas.replaceContents(width: skewed.width, height: skewed.height, pixels: skewed.pixels)
+            notifyCanvasMutated()
+        }
+    }
+
+    func applyRotate(_ operation: RotateOperation) {
+        if floatingSelection != nil {
+            ensureSelectionLifted()
+            guard var sel = floatingSelection else { return }
+            let rendered = sel.renderedBuffer()
+            let result = TransformEngine.rotateOrFlip(
+                pixels: rendered.pixels,
+                mask: rendered.mask,
+                width: rendered.width,
+                height: rendered.height,
+                operation: operation
+            )
+            sel.sourceWidth = result.width
+            sel.sourceHeight = result.height
+            sel.sourcePixels = result.pixels
+            sel.sourceMask = result.mask
+            sel.rect.size = CGSize(width: result.width, height: result.height)
+            floatingSelection = sel
+            activeDragSize = (result.width, result.height)
+            notifyCanvasMutated()
+        } else {
+            beginCanvasMutation()
+            let result = TransformEngine.rotateOrFlip(
+                pixels: canvas.pixels,
+                mask: nil,
+                width: canvas.width,
+                height: canvas.height,
+                operation: operation
+            )
+            canvas.replaceContents(width: result.width, height: result.height, pixels: result.pixels)
+            notifyCanvasMutated()
+        }
+    }
+
+    func invertColors() {
+        if floatingSelection != nil {
+            ensureSelectionLifted()
+            guard var sel = floatingSelection else { return }
+            sel.sourcePixels = TransformEngine.invertColors(pixels: sel.sourcePixels, mask: sel.sourceMask)
+            floatingSelection = sel
+            notifyCanvasMutated()
+        } else {
+            beginCanvasMutation()
+            let inverted = TransformEngine.invertColors(pixels: canvas.pixels)
+            canvas.replaceContents(width: canvas.width, height: canvas.height, pixels: inverted)
+            notifyCanvasMutated()
+        }
+    }
+
     // MARK: - File Operations
 
     func newDocument() {
+        floatingSelection = nil
+        activeDragSize = nil
         history.clear()
         canvas.resizeCanvas(newWidth: 1152, newHeight: 648, fillColor: .white)
         canvas.fill(color: .white)
@@ -161,6 +564,7 @@ final class AppState {
     }
 
     func openDocument() {
+        commitSelection()
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .bmp, .gif, .tiff]
         panel.allowsMultipleSelection = false
@@ -180,6 +584,7 @@ final class AppState {
     }
 
     func saveDocument() {
+        commitSelection()
         if let url = currentFileURL {
             if canvas.save(to: url) {
                 hasUnsavedChanges = false
@@ -190,6 +595,7 @@ final class AppState {
     }
 
     func saveDocumentAs(format: ImageFileFormat? = nil) {
+        commitSelection()
         let panel = NSSavePanel()
         let chosenFormat = format ?? .png
         panel.allowedContentTypes = [chosenFormat.utType, .png, .jpeg, .bmp, .gif, .tiff]

@@ -20,13 +20,15 @@ struct CanvasWorkspaceView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        // Trigger observation of reactive canvas properties
+        // Trigger observation of reactive canvas & selection properties
         _ = appState.canvasRevision
         _ = appState.zoom
         _ = appState.showGridlines
         _ = appState.selectedTool
         _ = appState.strokeSize
         _ = appState.color2
+        _ = appState.transparentSelection
+        _ = appState.floatingSelection?.rect
 
         if let docView = scrollView.documentView as? CanvasDocumentNSView {
             docView.syncWithState()

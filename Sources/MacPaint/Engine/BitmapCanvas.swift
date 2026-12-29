@@ -73,6 +73,88 @@ final class BitmapCanvas {
         self.pixels = snapshot.pixels
     }
 
+    func replaceContents(width: Int, height: Int, pixels: [UInt8]) {
+        self.width = max(1, width)
+        self.height = max(1, height)
+        self.pixels = pixels
+    }
+
+    /// Extracts a clamped rectangular copy of pixels from the canvas.
+    func extractRegion(x: Int, y: Int, width regionW: Int, height regionH: Int) -> [UInt8] {
+        var out = [UInt8](repeating: 255, count: regionW * regionH * 4)
+        for ry in 0..<regionH {
+            let sy = y + ry
+            guard sy >= 0 && sy < height else { continue }
+            for rx in 0..<regionW {
+                let sx = x + rx
+                guard sx >= 0 && sx < width else { continue }
+                let srcIdx = (sy * width + sx) * 4
+                let dstIdx = (ry * regionW + rx) * 4
+                out[dstIdx] = pixels[srcIdx]
+                out[dstIdx + 1] = pixels[srcIdx + 1]
+                out[dstIdx + 2] = pixels[srcIdx + 2]
+                out[dstIdx + 3] = pixels[srcIdx + 3]
+            }
+        }
+        return out
+    }
+
+    /// Fills a rectangular (or masked) region with `fillColor`.
+    func clearRegion(x: Int, y: Int, width regionW: Int, height regionH: Int, mask: [UInt8]?, fillColor: RGBAColor) {
+        pixels.withUnsafeMutableBufferPointer { buf in
+            for ry in 0..<regionH {
+                let sy = y + ry
+                guard sy >= 0 && sy < height else { continue }
+                for rx in 0..<regionW {
+                    let sx = x + rx
+                    guard sx >= 0 && sx < width else { continue }
+                    if let m = mask, m[ry * regionW + rx] == 0 { continue }
+                    let idx = (sy * width + sx) * 4
+                    buf[idx] = fillColor.r
+                    buf[idx + 1] = fillColor.g
+                    buf[idx + 2] = fillColor.b
+                    buf[idx + 3] = fillColor.a
+                }
+            }
+        }
+    }
+
+    /// Blits a pixel buffer onto the canvas at (destX, destY), respecting optional mask and transparent color key.
+    func blit(
+        pixels srcPixels: [UInt8],
+        width srcW: Int,
+        height srcH: Int,
+        mask: [UInt8]?,
+        toX destX: Int,
+        toY destY: Int,
+        transparentColor: RGBAColor?
+    ) {
+        pixels.withUnsafeMutableBufferPointer { dst in
+            for sy in 0..<srcH {
+                let dy = destY + sy
+                guard dy >= 0 && dy < height else { continue }
+                for sx in 0..<srcW {
+                    let dx = destX + sx
+                    guard dx >= 0 && dx < width else { continue }
+                    if let m = mask, m[sy * srcW + sx] == 0 { continue }
+                    let sIdx = (sy * srcW + sx) * 4
+                    let r = srcPixels[sIdx]
+                    let g = srcPixels[sIdx + 1]
+                    let b = srcPixels[sIdx + 2]
+                    let a = srcPixels[sIdx + 3]
+                    if let tc = transparentColor, r == tc.r && g == tc.g && b == tc.b {
+                        continue
+                    }
+                    let dIdx = (dy * width + dx) * 4
+                    dst[dIdx] = r
+                    dst[dIdx + 1] = g
+                    dst[dIdx + 2] = b
+                    dst[dIdx + 3] = a
+                }
+            }
+        }
+    }
+
     @inline(__always)
     func pixel(atX x: Int, y: Int) -> RGBAColor? {
         guard x >= 0, x < width, y >= 0, y < height else { return nil }
